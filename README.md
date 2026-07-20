@@ -1,2 +1,112 @@
-# PREDICT-MARKET
-A WEB THAT CAN SEE THE FUTURE AND RECOMMEND ABOUT WHAT TO DO
+# PREDICT-MARKET — Darvas Box Scanner
+
+Type a ticker, pick it from the autocomplete, and get back a **confidence score
+(0–100)**, a **recommendation** (Strong Buy / Buy / Stay / Sell), a
+**plain-English explanation**, and **risk parameters** (entry, ATR-based stop,
+target, position size) — computed by a deterministic Darvas-box decision engine.
+
+> ⚠ This tool produces trade signals from technical rules, not guaranteed
+> predictions and not financial advice. Technical signals can and do fail.
+
+## Quick start
+
+```bash
+# 1. Backend deps
+pip install -r requirements.txt
+
+# 2. Frontend build (one-time, and after frontend changes)
+cd frontend && npm install && npm run build && cd ..
+
+# 3. Run (serves API + UI on http://localhost:8000)
+./run.sh
+```
+
+Live market data comes from Yahoo Finance via `yfinance` (free, no API key).
+To demo fully offline with deterministic synthetic data:
+
+```bash
+DATA_PROVIDER=synthetic ./run.sh
+```
+
+For frontend development with hot reload, run the backend (`./run.sh`) and, in
+another terminal, `cd frontend && npm run dev` (Vite proxies `/api` to :8000).
+
+## Architecture
+
+```
+Frontend (React) ──▶ Ticker Search API (autocomplete, static symbol DB)
+                 ──▶ Decision Engine ──▶ score + recommendation + explanation + risk
+                          │
+                     Market Data Layer (weekly / daily / 4H OHLCV, TTL + SQLite cache)
+                          │
+                     Config Layer (config.yaml — every threshold & weight)
+```
+
+### Decision engine (backend/app/engine/)
+
+| Step | Module | What it does |
+|---|---|---|
+| 1 | `boxes.py` | Darvas box construction per timeframe; nested boxes flagged as multilayered accumulation zones |
+| 2 | `boxes.py` | Breakout confirmation on **closed candles only** — wicks never count |
+| 3 | `trend.py` | Daily trend filter: `price > EMA50 > EMA200`, optional ADX chop filter |
+| 4 | `scoring.py` | Multi-timeframe alignment: weekly macro + daily structure + 4H tactical breakout |
+| 5 | `indicators.py` | RVOL = volume ÷ 20-bar average (previous bars only) |
+| 6 | `context.py` | SPY/QQQ trend + VIX regime → bounded confidence adjustment |
+| 7 | `scoring.py` | Sub-scores (0–100) × `confidence_score_weights` → final score |
+| 8 | `risk.py` | Stop = box floor − ATR×mult; target in R-multiples; position sizing |
+| 9 | `explain.py` | Template-based explanation from computed values (auditable, never influences the score) |
+
+The engine is fully deterministic: same candles in, same score out.
+
+### API
+
+- `GET /api/search?q=NVD` — autocomplete over a 6,700+ symbol static database
+- `GET /api/analyze/{ticker}?equity=25000&risk_pct=1` — full analysis
+- `GET /api/config` — the active engine tuning (transparency)
+- `GET /api/health`
+
+### Configuration (`config.yaml`)
+
+Every threshold and weight lives in `config.yaml` — box periods, EMA lengths,
+RVOL threshold, ATR multiplier, R-multiples, score weights, VIX bands, cache
+TTLs. No constants are hardcoded in the engine, so retuning never needs a code
+change.
+
+### Data layer (backend/app/data/)
+
+- `yfinance_provider.py` — weekly/daily from Yahoo; 4H resampled from 1-hour
+  bars; the in-progress candle is always dropped so the engine only sees closed
+  candles. Swap in a paid provider (Polygon, Twelve Data…) by implementing
+  `MarketDataProvider.fetch` and registering it in `data/__init__.py`.
+- `provider.py` — TTL cache (in-memory + SQLite): 4H refreshes every ~5 min,
+  daily/weekly hold longer; SPY/QQQ/VIX context is cached once and reused
+  across all ticker requests. Stale data is served if the provider is down.
+- `synthetic_provider.py` — deterministic offline data for demos and tests.
+
+Refresh the autocomplete symbol database (e.g., daily via cron):
+
+```bash
+python scripts/build_symbols.py
+```
+
+## Backtesting
+
+Replay history through the engine walk-forward (no lookahead) and check
+whether Buy/Strong Buy signals actually resolved to target before stop:
+
+```bash
+python backtest/backtest.py AAPL --step 2 --horizon 40
+```
+
+Use the per-recommendation win rates to retune `confidence_score_weights`
+before trusting live signals.
+
+## Tests
+
+```bash
+python -m pytest backend/tests
+```
+
+37 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
+values), box lifecycle rules (wick-pierce rejection, breakout/breakdown,
+nesting, staleness), risk math, recommendation gating, and the API end-to-end.

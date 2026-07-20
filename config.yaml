@@ -1,0 +1,68 @@
+# Darvas Box Scanner — tunable configuration.
+# Loaded at startup; no engine constants are hardcoded. Retune after backtesting.
+
+# --- Box construction (Step 1) ---
+box_candle_periods: 20        # lookback window for rolling extremes
+box_confirm_candles: 3        # candles with no new extreme required to confirm a box top/bottom
+box_max_history: 12           # historical boxes kept per timeframe for nesting detection
+
+# --- Trend filters (Step 3) ---
+ema_fast: 50
+ema_slow: 200
+adx_period: 14
+adx_min: 20                   # set to 0 to disable the ADX chop filter
+weekly_ema: 10                # weekly trend = close > EMA(weekly_ema) with rising slope
+
+# --- Volume validation (Step 5) ---
+rvol_period: 20
+rvol_threshold: 1.5
+
+# --- Oscillators used in scoring (Step 7) ---
+rsi_period: 14
+macd_fast: 12
+macd_slow: 26
+macd_signal: 9
+
+# --- Risk management (Step 8) ---
+atr_period: 14
+atr_multiplier: 2.0
+risk_reward_min: 2.0
+target_r_multiple: 2.0        # target = entry + risk_per_share * target_R
+account_equity: 10000         # default; overridable per request
+risk_pct: 1.0                 # percent of equity risked per trade
+
+# --- Confidence scoring (Step 7) ---
+confidence_score_weights:
+  breakout_speed: 0.20
+  rvol: 0.20
+  mtf_alignment: 0.30
+  rsi: 0.15
+  macd: 0.15
+
+# --- Market context adjustment (Step 6) ---
+market_context:
+  spy_symbol: SPY
+  qqq_symbol: QQQ
+  vix_symbol: ^VIX
+  vix_low: 20.0               # below this = calm market (boost)
+  vix_high: 28.0              # above this = fear spike (penalty)
+  max_adjustment: 10          # confidence points added/subtracted at the extremes
+
+# --- Recommendation bands ---
+recommendation:
+  strong_buy_min: 75          # also requires full MTF alignment + confirmed breakout
+  buy_min: 60
+  stay_min: 40                # below this -> Sell
+
+# --- Data layer ---
+data:
+  provider: yfinance          # yfinance | synthetic  (or env DATA_PROVIDER)
+  cache_db: data_cache.sqlite
+  ttl_seconds:
+    4h: 300                   # 4H bars refresh every 5 minutes
+    daily: 3600
+    weekly: 21600
+  history:
+    daily_period: 2y          # >= 200 daily bars for EMA200
+    weekly_period: 5y
+    intraday_period: 60d      # 1h bars, resampled to 4H
