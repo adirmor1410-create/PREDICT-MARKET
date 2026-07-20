@@ -28,12 +28,21 @@ from backend.app.data.provider import MarketDataProvider       # noqa: E402
 from backend.app.engine.analyzer import analyze_ticker         # noqa: E402
 
 
+def _strip_tz(df: pd.DataFrame) -> pd.DataFrame:
+    if isinstance(df.index, pd.DatetimeIndex) and df.index.tz is not None:
+        df = df.copy()
+        df.index = df.index.tz_localize(None)
+    return df
+
+
 class ReplayProvider(MarketDataProvider):
     """Serves pre-fetched frames truncated at a cutoff date — the engine can
     never see the future."""
 
     def __init__(self, frames: dict[tuple[str, str], pd.DataFrame]):
-        self.frames = frames
+        # Force every frame tz-naive so slicing by a tz-naive cutoff never hits
+        # "Cannot compare tz-naive and tz-aware".
+        self.frames = {k: _strip_tz(v) for k, v in frames.items()}
         self.cutoff: pd.Timestamp | None = None
 
     def fetch(self, symbol: str, timeframe: str) -> pd.DataFrame:
@@ -82,11 +91,18 @@ def run_backtest(ticker: str, step: int, horizon: int, warmup: int) -> None:
         sys.exit(f"not enough daily history for {ticker}: {n} bars")
 
     rows = []
+    attempts = 0
+    failures = 0
+    first_error: str | None = None
     for i in range(warmup, n - horizon, step):
+        attempts += 1
         replay.cutoff = daily.index[i]
         try:
             res = analyze_ticker(ticker, replay, cfg)
-        except Exception:
+        except Exception as e:  # never silently hide why an eval failed
+            failures += 1
+            if first_error is None:
+                first_error = f"{type(e).__name__}: {e}"
             continue
         rec = res["recommendation"]
         risk = res["risk"]
@@ -103,12 +119,16 @@ def run_backtest(ticker: str, step: int, horizon: int, warmup: int) -> None:
             "return_pct": round(ret, 2),
         })
 
+    if failures:
+        print(f"note: {failures}/{attempts} evaluations failed. "
+              f"First error: {first_error}", file=sys.stderr)
     _report(ticker, rows, horizon)
 
 
 def _report(ticker: str, rows: list[dict], horizon: int) -> None:
     if not rows:
-        print("no evaluations produced")
+        print("no evaluations produced — every analysis attempt failed "
+              "(see the error note above for the cause).")
         return
     by_rec: dict[str, list[dict]] = defaultdict(list)
     for r in rows:

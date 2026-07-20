@@ -28,6 +28,24 @@ To demo fully offline with deterministic synthetic data:
 DATA_PROVIDER=synthetic ./run.sh
 ```
 
+### Windows (cmd.exe)
+
+The `#` lines above are comments — don't paste them. On Windows use the batch
+launcher instead of `./run.sh`:
+
+```bat
+pip install -r requirements.txt
+cd frontend && npm install && npm run build && cd ..
+run.bat
+```
+
+For offline demo data on Windows:
+
+```bat
+set DATA_PROVIDER=synthetic
+run.bat
+```
+
 For frontend development with hot reload, run the backend (`./run.sh`) and, in
 another terminal, `cd frontend && npm run dev` (Vite proxies `/api` to :8000).
 

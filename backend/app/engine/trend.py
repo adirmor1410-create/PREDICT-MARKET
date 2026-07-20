@@ -60,6 +60,8 @@ class WeeklyTrend:
 def weekly_trend(df: pd.DataFrame, cfg: dict) -> WeeklyTrend:
     """Macro direction: weekly close above a rising weekly EMA."""
     period = int(cfg.get("weekly_ema", 10))
+    if df is None or len(df) == 0:
+        return WeeklyTrend(up=False, close=0.0, ema=0.0, ema_rising=False)
     close = df["close"]
     ema_series = indicators.ema(close, period)
     ema_now = float(ema_series.iloc[-1])

@@ -129,4 +129,9 @@ def normalize_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
         raise DataUnavailableError(f"provider returned frame without columns: {missing}")
     out = df[cols].dropna(subset=["open", "high", "low", "close"])
     out["volume"] = out["volume"].fillna(0.0)
+    # Normalize to a tz-naive DatetimeIndex so daily (often tz-naive) and
+    # intraday (often tz-aware) frames can be compared/sliced together without
+    # "Cannot compare tz-naive and tz-aware" errors downstream.
+    if isinstance(out.index, pd.DatetimeIndex) and out.index.tz is not None:
+        out.index = out.index.tz_localize(None)
     return out
