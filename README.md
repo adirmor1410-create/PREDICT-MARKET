@@ -8,6 +8,32 @@ target, position size) — computed by a deterministic Darvas-box decision engin
 > ⚠ This tool produces trade signals from technical rules, not guaranteed
 > predictions and not financial advice. Technical signals can and do fail.
 
+## Features
+
+- **Price chart with box overlays** — candlestick chart (daily / 4H) with Darvas
+  boxes drawn as shaded rectangles, breakout (▲) / breakdown (▼) markers, and
+  dashed entry / stop / target lines.
+- **Bulk scanner** — scan the S&P 500, the largest 100 Nasdaq stocks, or a
+  custom list; filter by sector, market-cap bucket, recommendation and minimum
+  score; results sorted by confidence with live progress.
+- **Watchlist** — save tickers client-side (localStorage), one-click batch
+  refresh of live scores.
+- **Analysis history** — every analysis is logged to SQLite; score-over-time
+  sparkline per ticker and CSV export (`/api/history/{ticker}[/csv]`).
+- **Live config editor** — every engine parameter editable from the Settings
+  tab with validation and hot reload (no restart); save/apply named profiles
+  ("Aggressive" / "Conservative"); reset to defaults.
+- **Earnings guard** — if earnings are within `earnings.warning_days` trading
+  days, the confidence score is penalized and a red banner explains why.
+- **Data freshness + manual refresh** — per-timeframe cache age shown in the
+  UI; the ↻ refresh button (or `?refresh=true`) bypasses the TTL cache;
+  `GET /api/cache/status/{ticker}` for introspection.
+- **Infrastructure** — per-IP rate limiting (`server.rate_limit_per_minute`),
+  a fetch semaphore so bulk scans can't hammer the data provider, and optional
+  API-key auth: start the server with `API_KEY=...` set and every `/api/*`
+  request must carry the `X-API-Key` header (enter it in Settings).
+- **Mobile responsive** — stacked layout and touch-friendly controls on phones.
+
 ## Quick start
 
 ```bash
@@ -78,9 +104,17 @@ The engine is fully deterministic: same candles in, same score out.
 
 ### API
 
-- `GET /api/search?q=NVD` — autocomplete over a 6,700+ symbol static database
-- `GET /api/analyze/{ticker}?equity=25000&risk_pct=1` — full analysis
-- `GET /api/config` — the active engine tuning (transparency)
+- `GET /api/search?q=NVD&sector=Technology&index=sp500&cap=large` — autocomplete
+  with filters over a 6,700+ symbol static database
+- `GET /api/analyze/{ticker}?equity=25000&risk_pct=1&refresh=true` — full analysis
+- `POST /api/scan` — bulk scan `{tickers, recommendations?, min_score?}` (batched)
+- `GET /api/candles/{ticker}?timeframe=daily|4h|weekly` — OHLCV + boxes for the chart
+- `GET /api/lists` / `GET /api/lists/{sp500|nasdaq100}` — pre-built scan universes
+- `GET /api/sectors` — sector list for filters
+- `GET /api/cache/status/{ticker}` — cache age per timeframe
+- `GET /api/history/{ticker}` / `GET /api/history/{ticker}/csv` — analysis log
+- `GET/PUT /api/config`, `POST /api/config/reset`,
+  `POST /api/config/profiles/{name}[/apply]`, `DELETE /api/config/profiles/{name}`
 - `GET /api/health`
 
 ### Configuration (`config.yaml`)
@@ -125,6 +159,15 @@ before trusting live signals.
 python -m pytest backend/tests
 ```
 
-37 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
+69 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
 values), box lifecycle rules (wick-pierce rejection, breakout/breakdown,
-nesting, staleness), risk math, recommendation gating, and the API end-to-end.
+nesting, staleness), risk math, recommendation gating, the API end-to-end,
+bulk scanning, chart data, cache status, history logging, live config editing
+(including atomicity), the earnings guard, rate limiting and API-key auth.
+
+## Roadmap items intentionally deferred
+
+Price alerts with web-push, paid data providers (Polygon / Twelve Data), a
+backtest UI, and the portfolio dashboard need external infrastructure or API
+keys to build and verify properly — they slot cleanly into the existing
+provider interface and tab layout when you're ready for them.

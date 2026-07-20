@@ -48,6 +48,17 @@ market_context:
   vix_high: 28.0              # above this = fear spike (penalty)
   max_adjustment: 10          # confidence points added/subtracted at the extremes
 
+# --- Earnings & events guard ---
+earnings:
+  warning_days: 5             # warn if earnings within N trading days
+  penalty: 15                 # confidence points subtracted inside the window
+
+# --- Server / infrastructure ---
+server:
+  rate_limit_per_minute: 240  # max API requests per client IP per minute (0 = off)
+  scan_batch_max: 30          # max tickers per /api/scan call
+  scan_workers: 4             # concurrent analyses inside one scan batch
+
 # --- Recommendation bands ---
 recommendation:
   strong_buy_min: 75          # also requires full MTF alignment + confirmed breakout
@@ -58,6 +69,7 @@ recommendation:
 data:
   provider: yfinance          # yfinance | synthetic  (or env DATA_PROVIDER)
   cache_db: data_cache.sqlite
+  fetch_concurrency: 4        # max simultaneous upstream fetches (yfinance safety)
   ttl_seconds:
     4h: 300                   # 4H bars refresh every 5 minutes
     daily: 3600

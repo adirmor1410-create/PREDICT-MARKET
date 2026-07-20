@@ -7,7 +7,7 @@ intrabar).
 """
 from __future__ import annotations
 
-import json
+import datetime as dt
 import sqlite3
 import threading
 import time
@@ -19,6 +19,8 @@ import pandas as pd
 
 TIMEFRAMES = ("weekly", "daily", "4h")
 
+EARNINGS_TTL_SECONDS = 86400.0  # earnings dates change rarely; refresh daily
+
 
 class DataUnavailableError(Exception):
     """Raised when a provider cannot return data for a symbol/timeframe."""
@@ -26,15 +28,22 @@ class DataUnavailableError(Exception):
 
 class MarketDataProvider(ABC):
     @abstractmethod
-    def fetch(self, symbol: str, timeframe: str) -> pd.DataFrame:
+    def fetch(self, symbol: str, timeframe: str, force: bool = False) -> pd.DataFrame:
         """Return closed OHLCV candles for the symbol at the timeframe."""
+
+    def next_earnings(self, symbol: str) -> dt.date | None:
+        """Next scheduled earnings date, if the provider knows it."""
+        return None
 
 
 class CachedProvider(MarketDataProvider):
     """TTL cache (in-memory + SQLite persistence) around any provider.
 
-    4H bars refresh every few minutes; daily/weekly hold much longer, per
-    data.ttl_seconds in config.
+    - 4H bars refresh every few minutes; daily/weekly hold much longer
+      (data.ttl_seconds in config).
+    - `force=True` bypasses the TTL and re-fetches live.
+    - A semaphore bounds concurrent upstream fetches so bulk scans can't
+      hammer the provider (data.fetch_concurrency).
     """
 
     def __init__(self, inner: MarketDataProvider, cfg: dict, db_path: str | Path | None = None):
@@ -43,7 +52,9 @@ class CachedProvider(MarketDataProvider):
         self.ttls = {tf: float(v) for tf, v in data_cfg["ttl_seconds"].items()}
         self.db_path = Path(db_path or data_cfg.get("cache_db", "data_cache.sqlite"))
         self._mem: dict[tuple[str, str], tuple[float, pd.DataFrame]] = {}
+        self._earnings: dict[str, tuple[float, dt.date | None]] = {}
         self._lock = threading.Lock()
+        self._fetch_sem = threading.Semaphore(int(data_cfg.get("fetch_concurrency", 4)))
         self._init_db()
 
     def _init_db(self) -> None:
@@ -58,27 +69,31 @@ class CachedProvider(MarketDataProvider):
     def _ttl(self, timeframe: str) -> float:
         return self.ttls.get(timeframe, 3600.0)
 
-    def fetch(self, symbol: str, timeframe: str) -> pd.DataFrame:
+    def fetch(self, symbol: str, timeframe: str, force: bool = False) -> pd.DataFrame:
         key = (symbol.upper(), timeframe)
         now = time.time()
         ttl = self._ttl(timeframe)
 
-        with self._lock:
-            hit = self._mem.get(key)
-        if hit and now - hit[0] < ttl:
-            return hit[1].copy()
-
-        row = self._db_get(key)
-        if row and now - row[0] < ttl:
+        hit = None
+        row = None
+        if not force:
             with self._lock:
-                self._mem[key] = row
-            return row[1].copy()
+                hit = self._mem.get(key)
+            if hit and now - hit[0] < ttl:
+                return hit[1].copy()
+
+            row = self._db_get(key)
+            if row and now - row[0] < ttl:
+                with self._lock:
+                    self._mem[key] = row
+                return row[1].copy()
 
         try:
-            df = self.inner.fetch(symbol, timeframe)
+            with self._fetch_sem:
+                df = self.inner.fetch(symbol, timeframe)
         except DataUnavailableError:
             # Provider down: serve stale data if we have any, else propagate.
-            fallback = hit or row
+            fallback = hit or row or self._db_get(key)
             if fallback is not None:
                 return fallback[1].copy()
             raise
@@ -87,6 +102,45 @@ class CachedProvider(MarketDataProvider):
             self._mem[key] = (now, df)
         self._db_put(key, now, df)
         return df.copy()
+
+    def status(self, symbol: str) -> dict[str, dict]:
+        """Cache freshness per timeframe: fetched_at, age, ttl, stale flag."""
+        now = time.time()
+        out: dict[str, dict] = {}
+        for tf in TIMEFRAMES:
+            key = (symbol.upper(), tf)
+            with self._lock:
+                hit = self._mem.get(key)
+            if hit is None:
+                hit = self._db_get(key)
+            if hit is None:
+                out[tf] = {"cached": False, "fetched_at": None, "age_seconds": None,
+                           "ttl_seconds": self._ttl(tf), "stale": None}
+                continue
+            age = now - hit[0]
+            out[tf] = {
+                "cached": True,
+                "fetched_at": dt.datetime.fromtimestamp(hit[0], dt.timezone.utc).isoformat(),
+                "age_seconds": round(age, 1),
+                "ttl_seconds": self._ttl(tf),
+                "stale": age >= self._ttl(tf),
+            }
+        return out
+
+    def next_earnings(self, symbol: str) -> dt.date | None:
+        sym = symbol.upper()
+        now = time.time()
+        with self._lock:
+            hit = self._earnings.get(sym)
+        if hit and now - hit[0] < EARNINGS_TTL_SECONDS:
+            return hit[1]
+        try:
+            date = self.inner.next_earnings(sym)
+        except Exception:
+            date = None  # earnings info is best-effort, never fail an analysis
+        with self._lock:
+            self._earnings[sym] = (now, date)
+        return date
 
     def _db_get(self, key: tuple[str, str]) -> tuple[float, pd.DataFrame] | None:
         try:

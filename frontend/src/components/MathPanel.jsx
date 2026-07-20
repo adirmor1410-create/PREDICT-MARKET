@@ -53,6 +53,13 @@ export default function MathPanel({ math }) {
                   {math.context_adjustment.toFixed(1)}
                 </td>
               </tr>
+              {math.earnings_penalty > 0 && (
+                <tr>
+                  <td>earnings proximity penalty</td>
+                  <td colSpan="2" />
+                  <td>-{math.earnings_penalty.toFixed(1)}</td>
+                </tr>
+              )}
             </tbody>
           </table>
 

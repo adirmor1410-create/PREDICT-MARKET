@@ -18,7 +18,19 @@ FREQ = {"daily": "B", "weekly": "W-FRI", "4h": "4h"}
 
 
 class SyntheticProvider(MarketDataProvider):
-    def fetch(self, symbol: str, timeframe: str) -> pd.DataFrame:
+    def next_earnings(self, symbol: str):
+        """Deterministic fake earnings date: some symbols report soon, some far
+        out, some have no known date — so the earnings guard is demoable."""
+        import datetime as dt
+
+        seed = zlib.crc32(symbol.upper().encode()) & 0xFFFFFFFF
+        bucket = (seed >> 8) % 3
+        if bucket == 0:
+            return None
+        days_out = 2 + (seed % 40)  # 2..41 days from today
+        return dt.date.today() + dt.timedelta(days=int(days_out))
+
+    def fetch(self, symbol: str, timeframe: str, force: bool = False) -> pd.DataFrame:
         symbol = symbol.upper()
         n = BARS[timeframe]
         seed = zlib.crc32(f"{symbol}".encode()) & 0xFFFFFFFF

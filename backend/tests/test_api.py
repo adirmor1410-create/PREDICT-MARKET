@@ -59,6 +59,8 @@ def test_analyze_full_response_shape(client):
 def test_analyze_deterministic(client):
     a = client.get("/api/analyze/MSFT").json()
     b = client.get("/api/analyze/MSFT").json()
+    # meta carries cache-age timestamps that legitimately differ between calls
+    a.pop("meta"), b.pop("meta")
     assert a == b
 
 
@@ -73,5 +75,8 @@ def test_analyze_equity_override_changes_sizing(client):
 def test_config_endpoint(client):
     r = client.get("/api/config")
     assert r.status_code == 200
-    assert "confidence_score_weights" in r.json()
-    assert "data" not in r.json()
+    body = r.json()
+    assert "confidence_score_weights" in body["config"]
+    assert "data" not in body["config"]
+    assert "confidence_score_weights.rvol" in body["editable"]
+    assert isinstance(body["profiles"], list)

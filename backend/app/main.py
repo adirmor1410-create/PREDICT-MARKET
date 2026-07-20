@@ -1,30 +1,84 @@
-"""FastAPI app: ticker search (autocomplete), analysis endpoint, frontend host."""
+"""FastAPI app: ticker search, analysis, bulk scan, charts, history, live
+config editing, cache introspection — plus rate limiting and optional API-key
+auth. Serves the built React frontend."""
 from __future__ import annotations
 
+import os
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
-from .config import load_config
+from . import config as config_layer
+from .config import get_config, load_config
 from .data import DataUnavailableError, make_provider
-from .data.symbols import search_symbols
+from .data.symbols import (
+    describe_lists,
+    get_list_symbols,
+    list_sectors,
+    search_symbols,
+)
 from .engine.analyzer import analyze_ticker
+from .engine.boxes import detect_boxes
+from .history import HistoryStore
 
-app = FastAPI(title="Darvas Box Scanner", version="1.0.0")
+app = FastAPI(title="Darvas Box Scanner", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # dev convenience; tighten for production deployments
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["*"],
 )
 
-_cfg = load_config()
-_provider = make_provider(_cfg)
+_cfg_file = load_config()
+_provider = make_provider(_cfg_file)
+_history = HistoryStore(os.environ.get("HISTORY_DB") or "history.sqlite")
 
+# --------------------------------------------------------------------------
+# Middleware: optional API-key auth + per-IP rate limiting
+# --------------------------------------------------------------------------
+
+_rate_buckets: dict[str, deque] = {}
+_rate_lock = Lock()
+
+_API_KEY = os.environ.get("API_KEY")  # unset => auth disabled (local use)
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api") and path != "/api/health":
+        # --- Auth (only when API_KEY env var is set) ---
+        if _API_KEY and request.headers.get("X-API-Key") != _API_KEY:
+            return JSONResponse({"detail": "invalid or missing X-API-Key"}, status_code=401)
+        # --- Rate limit (sliding 60s window per client IP) ---
+        limit = int(get_config().get("server", {}).get("rate_limit_per_minute", 240))
+        if limit > 0:
+            ip = request.client.host if request.client else "unknown"
+            now = time.time()
+            with _rate_lock:
+                bucket = _rate_buckets.setdefault(ip, deque())
+                while bucket and now - bucket[0] > 60.0:
+                    bucket.popleft()
+                if len(bucket) >= limit:
+                    return JSONResponse(
+                        {"detail": "rate limit exceeded, slow down"}, status_code=429
+                    )
+                bucket.append(now)
+    return await call_next(request)
+
+
+# --------------------------------------------------------------------------
+# Health, search, lists
+# --------------------------------------------------------------------------
 
 @app.get("/api/health")
 def health():
@@ -32,35 +86,253 @@ def health():
 
 
 @app.get("/api/search")
-def search(q: str = Query(..., min_length=1, max_length=32), limit: int = Query(10, ge=1, le=25)):
-    """Search-as-you-type autocomplete over the static symbol database."""
-    return {"query": q, "results": search_symbols(q, limit)}
+def search(
+    q: str = Query(..., min_length=1, max_length=64),
+    limit: int = Query(10, ge=1, le=25),
+    sector: str | None = Query(None, max_length=40),
+    index: str | None = Query(None, max_length=20),
+    cap: str | None = Query(None, pattern="^(large|mid|small)$"),
+):
+    """Search-as-you-type autocomplete with optional sector/index/cap filters."""
+    return {"query": q, "results": search_symbols(q, limit, sector, index, cap)}
 
+
+@app.get("/api/sectors")
+def sectors():
+    return {"sectors": list_sectors()}
+
+
+@app.get("/api/lists")
+def lists():
+    return {"lists": describe_lists()}
+
+
+@app.get("/api/lists/{name}")
+def list_members(
+    name: str,
+    sector: str | None = Query(None, max_length=40),
+    cap: str | None = Query(None, pattern="^(large|mid|small)$"),
+):
+    try:
+        return {"name": name, "symbols": get_list_symbols(name, sector, cap)}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+# --------------------------------------------------------------------------
+# Analysis
+# --------------------------------------------------------------------------
 
 @app.get("/api/analyze/{ticker}")
 def analyze(
     ticker: str,
     equity: float | None = Query(None, gt=0, description="account equity for position sizing"),
     risk_pct: float | None = Query(None, gt=0, le=100, description="percent of equity risked"),
+    refresh: bool = Query(False, description="bypass the TTL cache and fetch live data"),
 ):
     """Run the full decision engine for one ticker."""
     try:
-        return analyze_ticker(ticker, _provider, _cfg, account_equity=equity, risk_pct=risk_pct)
+        result = analyze_ticker(
+            ticker, _provider, get_config(),
+            account_equity=equity, risk_pct=risk_pct, refresh=refresh,
+        )
     except DataUnavailableError as e:
         raise HTTPException(status_code=502, detail=f"Market data unavailable: {e}")
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
+    _history.record(result, source="analyze")
+    return result
 
 
-@app.get("/api/config")
-def config_view():
-    """Expose the tunable engine config (read-only) for the transparency panel."""
-    view = dict(_cfg)
+class ScanRequest(BaseModel):
+    tickers: list[str] = Field(..., min_length=1)
+    recommendations: list[str] | None = None   # e.g. ["Strong Buy", "Buy"]
+    min_score: float = Field(0, ge=0, le=100)
+    equity: float | None = Field(None, gt=0)
+    risk_pct: float | None = Field(None, gt=0, le=100)
+
+
+@app.post("/api/scan")
+def scan(req: ScanRequest):
+    """Bulk-scan a batch of tickers; returns compact results sorted by score.
+
+    The batch size is capped (server.scan_batch_max) — the frontend chunks
+    larger lists and shows progress per chunk.
+    """
+    cfg = get_config()
+    batch_max = int(cfg.get("server", {}).get("scan_batch_max", 30))
+    workers = int(cfg.get("server", {}).get("scan_workers", 4))
+    tickers = [t.strip().upper() for t in req.tickers if t.strip()][:batch_max]
+    if not tickers:
+        raise HTTPException(status_code=422, detail="no valid tickers in request")
+
+    def one(sym: str) -> dict:
+        try:
+            r = analyze_ticker(sym, _provider, cfg,
+                               account_equity=req.equity, risk_pct=req.risk_pct)
+            _history.record(r, source="scan")
+            return {
+                "ticker": sym,
+                "score": r["confidence_score"],
+                "recommendation": r["recommendation"],
+                "price": r["math"]["trend"]["price"],
+                "breakout": r["math"]["breakout"]["daily"]["status"],
+                "rvol": r["math"]["rvol"],
+                "earnings_warning": r["earnings"]["warning"],
+                "as_of": r["as_of"],
+            }
+        except Exception as e:
+            return {"ticker": sym, "error": str(e)[:200]}
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        results = list(pool.map(one, tickers))
+
+    ok = [r for r in results if "error" not in r]
+    errors = [r for r in results if "error" in r]
+    if req.recommendations:
+        ok = [r for r in ok if r["recommendation"] in req.recommendations]
+    ok = [r for r in ok if r["score"] >= req.min_score]
+    ok.sort(key=lambda r: -r["score"])
+    return {"results": ok, "errors": errors, "scanned": len(tickers)}
+
+
+@app.get("/api/candles/{ticker}")
+def candles(
+    ticker: str,
+    timeframe: str = Query("daily", pattern="^(daily|4h|weekly)$"),
+    limit: int = Query(250, ge=50, le=1000),
+):
+    """OHLCV candles + Darvas boxes for the price chart."""
+    cfg = get_config()
+    try:
+        df = _provider.fetch(ticker.upper(), timeframe)
+    except DataUnavailableError as e:
+        raise HTTPException(status_code=502, detail=f"Market data unavailable: {e}")
+    df = df.tail(limit)
+    scan_res = detect_boxes(
+        df, int(cfg["box_candle_periods"]), int(cfg["box_confirm_candles"]),
+        int(cfg.get("box_max_history", 12)),
+    )
+    candles_out = [
+        {
+            "time": int(ts.timestamp()),
+            "open": round(float(row["open"]), 4),
+            "high": round(float(row["high"]), 4),
+            "low": round(float(row["low"]), 4),
+            "close": round(float(row["close"]), 4),
+            "volume": float(row["volume"]),
+        }
+        for ts, row in df.iterrows()
+    ]
+    boxes_out = [
+        {
+            "top": round(b.top, 4),
+            "bottom": round(b.bottom, 4),
+            "start_time": int(df.index[b.top_index].timestamp()),
+            "end_time": int(df.index[b.end_index].timestamp()) if b.end_index is not None else None,
+            "outcome": b.outcome,
+            "nested": b.nested_in_previous,
+        }
+        for b in scan_res.boxes
+    ]
+    return {"ticker": ticker.upper(), "timeframe": timeframe,
+            "candles": candles_out, "boxes": boxes_out}
+
+
+# --------------------------------------------------------------------------
+# Cache introspection & history
+# --------------------------------------------------------------------------
+
+@app.get("/api/cache/status/{ticker}")
+def cache_status(ticker: str):
+    if not hasattr(_provider, "status"):
+        raise HTTPException(status_code=501, detail="provider has no cache")
+    return {"ticker": ticker.upper(), "timeframes": _provider.status(ticker)}
+
+
+@app.get("/api/history/{ticker}")
+def history(ticker: str, limit: int = Query(30, ge=1, le=500)):
+    return {"ticker": ticker.upper(), "entries": _history.list(ticker, limit)}
+
+
+@app.get("/api/history/{ticker}/csv")
+def history_csv(ticker: str):
+    return PlainTextResponse(
+        _history.csv(ticker),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{ticker.upper()}_history.csv"'},
+    )
+
+
+# --------------------------------------------------------------------------
+# Live config editor
+# --------------------------------------------------------------------------
+
+def _config_view() -> dict:
+    view = dict(get_config())
     view.pop("data", None)  # internal plumbing, not part of the math
     return view
 
 
-# --- Serve the built frontend (frontend/dist) if present ---
+@app.get("/api/config")
+def config_view():
+    """The effective (runtime) engine config, plus which keys are editable."""
+    return {
+        "config": _config_view(),
+        "editable": sorted(config_layer.EDITABLE.keys()),
+        "profiles": config_layer.list_profiles(),
+    }
+
+
+@app.put("/api/config")
+def config_update(updates: dict = Body(...)):
+    """Hot-reload validated parameter changes (no restart needed)."""
+    try:
+        config_layer.update_config(updates)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return {"ok": True, "config": _config_view()}
+
+
+@app.post("/api/config/reset")
+def config_reset():
+    config_layer.reset_runtime_config()
+    return {"ok": True, "config": _config_view()}
+
+
+@app.post("/api/config/profiles/{name}")
+def profile_save(name: str):
+    try:
+        config_layer.save_profile(name)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return {"ok": True, "profiles": config_layer.list_profiles()}
+
+
+@app.post("/api/config/profiles/{name}/apply")
+def profile_apply(name: str):
+    try:
+        config_layer.apply_profile(name)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return {"ok": True, "config": _config_view()}
+
+
+@app.delete("/api/config/profiles/{name}")
+def profile_delete(name: str):
+    try:
+        config_layer.delete_profile(name)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return {"ok": True, "profiles": config_layer.list_profiles()}
+
+
+# --------------------------------------------------------------------------
+# Serve the built frontend (frontend/dist) if present
+# --------------------------------------------------------------------------
+
 _dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 if _dist.is_dir():
     app.mount("/assets", StaticFiles(directory=_dist / "assets"), name="assets")

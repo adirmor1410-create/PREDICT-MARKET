@@ -10,6 +10,8 @@ backend/app/data/__init__.py.
 """
 from __future__ import annotations
 
+import datetime as dt
+
 import pandas as pd
 import yfinance as yf
 
@@ -23,7 +25,7 @@ class YFinanceProvider(MarketDataProvider):
         self.weekly_period = h.get("weekly_period", "5y")
         self.intraday_period = h.get("intraday_period", "60d")
 
-    def fetch(self, symbol: str, timeframe: str) -> pd.DataFrame:
+    def fetch(self, symbol: str, timeframe: str, force: bool = False) -> pd.DataFrame:
         try:
             if timeframe == "daily":
                 raw = self._download(symbol, self.daily_period, "1d")
@@ -43,6 +45,26 @@ class YFinanceProvider(MarketDataProvider):
             raise DataUnavailableError(f"no data returned for {symbol} ({timeframe})")
         # Drop the still-forming bar: only closed candles reach the engine.
         return raw.iloc[:-1] if len(raw) > 1 else raw
+
+    def next_earnings(self, symbol: str) -> dt.date | None:
+        """Next scheduled earnings date from Yahoo's calendar (best-effort)."""
+        try:
+            cal = yf.Ticker(symbol).calendar
+        except Exception:
+            return None
+        dates = []
+        if isinstance(cal, dict):
+            dates = cal.get("Earnings Date") or []
+        elif isinstance(cal, pd.DataFrame) and not cal.empty and "Earnings Date" in cal.index:
+            dates = list(cal.loc["Earnings Date"].dropna())
+        today = dt.date.today()
+        future = []
+        for d in dates:
+            if isinstance(d, dt.datetime):
+                d = d.date()
+            if isinstance(d, dt.date) and d >= today:
+                future.append(d)
+        return min(future) if future else None
 
     def _download(self, symbol: str, period: str, interval: str) -> pd.DataFrame:
         df = yf.download(

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Build backend/app/static_data/symbols.json from public exchange listings.
 
-Run daily (cron) to refresh the autocomplete database:
+Each entry: symbol, name, exchange, sector, market_cap, indexes (membership).
+Run daily (cron) to refresh the autocomplete/scanner database:
     python scripts/build_symbols.py
 """
+import csv
+import io
 import json
 import sys
 import urllib.request
@@ -16,6 +19,7 @@ SOURCES = {
     "NYSE": "https://raw.githubusercontent.com/rreichel3/US-Stock-Symbols/main/nyse/nyse_full_tickers.json",
     "AMEX": "https://raw.githubusercontent.com/rreichel3/US-Stock-Symbols/main/amex/amex_full_tickers.json",
 }
+SP500_URL = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
 
 # Always include the market-context references and common ETFs.
 EXTRAS = [
@@ -28,16 +32,24 @@ EXTRAS = [
 ]
 
 
-def fetch(url: str):
+def fetch(url: str) -> bytes:
     with urllib.request.urlopen(url, timeout=30) as r:
-        return json.loads(r.read().decode())
+        return r.read()
+
+
+def parse_market_cap(raw) -> float:
+    try:
+        v = float(str(raw).replace("$", "").replace(",", ""))
+        return v if v > 0 else 0.0
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def main() -> int:
-    seen = {}
+    seen: dict[str, dict] = {}
     for exchange, url in SOURCES.items():
         try:
-            rows = fetch(url)
+            rows = json.loads(fetch(url).decode())
         except Exception as e:  # keep going if one exchange source is down
             print(f"warning: could not fetch {exchange}: {e}", file=sys.stderr)
             continue
@@ -46,13 +58,45 @@ def main() -> int:
             name = (row.get("name") or "").strip()
             if not sym or "^" in sym or "/" in sym:
                 continue  # skip warrants/units with odd suffixes
-            seen.setdefault(sym, {"symbol": sym, "name": name, "exchange": exchange})
+            seen.setdefault(sym, {
+                "symbol": sym,
+                "name": name,
+                "exchange": exchange,
+                "sector": (row.get("sector") or "").strip() or None,
+                "market_cap": parse_market_cap(row.get("marketCap")),
+                "indexes": [],
+            })
+
+    # S&P 500 membership (authoritative constituents list).
+    try:
+        reader = csv.DictReader(io.StringIO(fetch(SP500_URL).decode()))
+        for row in reader:
+            sym = row["Symbol"].strip().upper().replace(".", "-")  # BRK.B -> BRK-B
+            if sym in seen:
+                seen[sym]["indexes"].append("sp500")
+            elif row["Symbol"].strip().upper() in seen:
+                seen[row["Symbol"].strip().upper()]["indexes"].append("sp500")
+    except Exception as e:
+        print(f"warning: could not fetch S&P 500 constituents: {e}", file=sys.stderr)
+
+    # Nasdaq Top 100 by market cap (approximates the Nasdaq-100 index).
+    nasdaq = [s for s in seen.values() if s["exchange"] == "NASDAQ" and s["market_cap"] > 0]
+    for s in sorted(nasdaq, key=lambda s: -s["market_cap"])[:100]:
+        s["indexes"].append("nasdaq100")
+
     for extra in EXTRAS:
-        seen[extra["symbol"]] = extra
+        entry = seen.setdefault(extra["symbol"], {})
+        entry.update(extra)
+        entry.setdefault("sector", None)
+        entry.setdefault("market_cap", 0.0)
+        entry.setdefault("indexes", [])
+
     symbols = sorted(seen.values(), key=lambda s: s["symbol"])
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(symbols, separators=(",", ":")))
-    print(f"wrote {len(symbols)} symbols -> {OUT}")
+    n_sp = sum(1 for s in symbols if "sp500" in s["indexes"])
+    n_ndx = sum(1 for s in symbols if "nasdaq100" in s["indexes"])
+    print(f"wrote {len(symbols)} symbols ({n_sp} S&P 500, {n_ndx} Nasdaq-100) -> {OUT}")
     return 0
 
 

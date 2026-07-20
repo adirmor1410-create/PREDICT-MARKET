@@ -45,7 +45,7 @@ class ReplayProvider(MarketDataProvider):
         self.frames = {k: _strip_tz(v) for k, v in frames.items()}
         self.cutoff: pd.Timestamp | None = None
 
-    def fetch(self, symbol: str, timeframe: str) -> pd.DataFrame:
+    def fetch(self, symbol: str, timeframe: str, force: bool = False) -> pd.DataFrame:
         df = self.frames[(symbol.upper(), timeframe)]
         if self.cutoff is not None:
             df = df.loc[:self.cutoff]

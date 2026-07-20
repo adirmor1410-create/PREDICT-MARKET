@@ -36,6 +36,9 @@ def _box_payload(scan, df: pd.DataFrame) -> list[dict[str, Any]]:
         d["top"] = round(b.top, 2)
         d["bottom"] = round(b.bottom, 2)
         d["top_date"] = str(df.index[b.top_index].date())
+        # Unix times (seconds) so the chart can draw the box as a rectangle.
+        d["start_time"] = int(df.index[b.top_index].timestamp())
+        d["end_time"] = int(df.index[b.end_index].timestamp()) if b.end_index is not None else None
         out.append(d)
     return out
 
@@ -52,19 +55,43 @@ def _breakout_payload(sig: BreakoutSignal) -> dict[str, Any]:
     }
 
 
+def _earnings_guard(ticker: str, provider: MarketDataProvider, cfg: dict) -> dict[str, Any]:
+    """Step 6b: earnings-proximity check. A breakout right before earnings is
+    one of the riskiest setups, so score gets penalized inside the window."""
+    e_cfg = cfg.get("earnings", {})
+    warning_days = int(e_cfg.get("warning_days", 5))
+    penalty = float(e_cfg.get("penalty", 15))
+    info: dict[str, Any] = {"date": None, "trading_days_until": None,
+                            "warning": False, "penalty": 0.0}
+    next_date = provider.next_earnings(ticker)
+    if next_date is None:
+        return info
+    import numpy as np
+
+    today = pd.Timestamp.now("UTC").tz_localize(None).normalize().date()
+    trading_days = int(np.busday_count(today, next_date))
+    info["date"] = str(next_date)
+    info["trading_days_until"] = trading_days
+    if 0 <= trading_days <= warning_days:
+        info["warning"] = True
+        info["penalty"] = penalty
+    return info
+
+
 def analyze_ticker(
     ticker: str,
     provider: MarketDataProvider,
     cfg: dict,
     account_equity: float | None = None,
     risk_pct: float | None = None,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     ticker = ticker.strip().upper()
 
-    # --- Market data (weekly / daily / 4H) ---
-    daily_df = provider.fetch(ticker, "daily")
-    weekly_df = provider.fetch(ticker, "weekly")
-    h4_df = provider.fetch(ticker, "4h")
+    # --- Market data (weekly / daily / 4H); refresh bypasses the TTL cache ---
+    daily_df = provider.fetch(ticker, "daily", force=refresh)
+    weekly_df = provider.fetch(ticker, "weekly", force=refresh)
+    h4_df = provider.fetch(ticker, "4h", force=refresh)
     if len(daily_df) < int(cfg["box_candle_periods"]) + int(cfg["box_confirm_candles"]) * 2:
         raise ValueError(f"not enough daily history for {ticker} ({len(daily_df)} bars)")
 
@@ -122,6 +149,11 @@ def analyze_ticker(
     }
     confidence = confidence_score(sub_scores, ctx, cfg)
 
+    # --- Step 6b: earnings-proximity penalty (applied before recommendation) ---
+    earnings = _earnings_guard(ticker, provider, cfg)
+    if earnings["penalty"]:
+        confidence.final_score = round(max(0.0, confidence.final_score - earnings["penalty"]), 1)
+
     # --- Recommendation ---
     recommendation = recommend(confidence.final_score, alignment, breakout_daily, daily_state, cfg)
 
@@ -149,18 +181,32 @@ def analyze_ticker(
         rvol_value, confidence, ctx, lookback, nested,
     )
 
+    # --- Data freshness (per timeframe) for the UI timestamp display ---
+    meta: dict[str, Any] = {
+        "last_candle": {
+            "daily": str(daily_df.index[-1]),
+            "weekly": str(weekly_df.index[-1]) if len(weekly_df) else None,
+            "4h": str(h4_df.index[-1]) if len(h4_df) else None,
+        }
+    }
+    if hasattr(provider, "status"):
+        meta["cache"] = provider.status(ticker)
+
     return {
         "ticker": ticker,
         "as_of": str(daily_df.index[-1].date()),
         "recommendation": recommendation,
         "confidence_score": confidence.final_score,
         "explanation": explanation,
+        "earnings": earnings,
+        "meta": meta,
         "risk": asdict(risk),
         "math": {
             "sub_scores": confidence.sub_scores,
             "weights": confidence.weights,
             "weighted_total": confidence.weighted_total,
             "context_adjustment": confidence.context_adjustment,
+            "earnings_penalty": earnings["penalty"],
             "alignment": asdict(alignment),
             "trend": {
                 "price": round(daily_state.price, 2),

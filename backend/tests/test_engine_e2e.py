@@ -56,7 +56,7 @@ class ScenarioProvider(MarketDataProvider):
     def __init__(self, bullish=True):
         self.bullish = bullish
 
-    def fetch(self, symbol, timeframe):
+    def fetch(self, symbol, timeframe, force=False):
         if symbol == "^VIX":
             level = 16.0 if self.bullish else 33.0
             closes = np.full(60, level)
