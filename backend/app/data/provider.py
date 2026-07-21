@@ -35,6 +35,11 @@ class MarketDataProvider(ABC):
         """Next scheduled earnings date, if the provider knows it."""
         return None
 
+    def live_price(self, symbol: str) -> float | None:
+        """Most recent (intraday/live) price, if available. Distinct from the
+        last CLOSED daily candle used for signals."""
+        return None
+
 
 class CachedProvider(MarketDataProvider):
     """TTL cache (in-memory + SQLite persistence) around any provider.
@@ -53,6 +58,7 @@ class CachedProvider(MarketDataProvider):
         self.db_path = Path(db_path or data_cfg.get("cache_db", "data_cache.sqlite"))
         self._mem: dict[tuple[str, str], tuple[float, pd.DataFrame]] = {}
         self._earnings: dict[str, tuple[float, dt.date | None]] = {}
+        self._live: dict[str, tuple[float, float | None]] = {}
         self._lock = threading.Lock()
         self._fetch_sem = threading.Semaphore(int(data_cfg.get("fetch_concurrency", 4)))
         self._init_db()
@@ -141,6 +147,23 @@ class CachedProvider(MarketDataProvider):
         with self._lock:
             self._earnings[sym] = (now, date)
         return date
+
+    def live_price(self, symbol: str, ttl: float = 30.0) -> float | None:
+        """Live price with a short in-memory TTL (best-effort)."""
+        sym = symbol.upper()
+        now = time.time()
+        with self._lock:
+            hit = self._live.get(sym)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+        try:
+            with self._fetch_sem:
+                price = self.inner.live_price(sym)
+        except Exception:
+            price = None
+        with self._lock:
+            self._live[sym] = (now, price)
+        return price
 
     def _db_get(self, key: tuple[str, str]) -> tuple[float, pd.DataFrame] | None:
         try:

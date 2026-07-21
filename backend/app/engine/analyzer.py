@@ -233,13 +233,22 @@ def analyze_ticker(
     )
 
     # --- Data freshness (per timeframe) for the UI timestamp display ---
+    closed_price = round_price(daily_state.price)
     meta: dict[str, Any] = {
         "last_candle": {
             "daily": str(daily_df.index[-1]),
             "weekly": str(weekly_df.index[-1]) if len(weekly_df) else None,
             "4h": str(h4_df.index[-1]) if len(h4_df) else None,
-        }
+        },
+        # Signals use the last CLOSED daily candle; live price is the current
+        # tick (may differ from TradingView too, which uses an exchange feed).
+        "closed_price": closed_price,
+        "live_price": None,
     }
+    if hasattr(provider, "live_price"):
+        lp = provider.live_price(ticker)
+        if lp is not None:
+            meta["live_price"] = round_price(float(lp))
     if hasattr(provider, "status"):
         meta["cache"] = provider.status(ticker)
 

@@ -10,6 +10,29 @@ target, position size) — computed by a deterministic Darvas-box decision engin
 
 ## Features
 
+- **Telegram signal alerts** — the server can message you (or a channel) the moment
+  a new actionable signal appears, formatted exactly like a pro signal (entry,
+  TP/SL, R:R, auto-computed position size, amount at risk) with a one-tap
+  **Open Chart on TradingView** button. Set two env vars and a watch list:
+  ```bash
+  export TELEGRAM_BOT_TOKEN=123456:ABC...   # from @BotFather
+  export TELEGRAM_CHAT_ID=-1001234567890    # your chat/channel id
+  ```
+  ```yaml
+  # config.yaml
+  signals:
+    watch: [BTC-USD, ETH-USD, AAPL]   # server-side symbols to auto-alert on
+    poll_seconds: 300
+    min_recommendation: Buy           # Buy | Strong Buy
+  ```
+  The watcher de-duplicates by (symbol, closed candle, recommendation) so you're
+  alerted once per setup. Endpoints: `POST /api/notify/test` (send a sample to
+  verify your bot), `POST /api/notify/signal/{ticker}` (send one now — also wired
+  to a **📤 Send to Telegram** button on the trade plan), `GET /api/notify/status`.
+- **Live vs closed price** — signals are computed on the last **closed** daily
+  candle (intrabar prices create false breakouts), so the scanner price lags the
+  live tick and differs from TradingView (which uses an exchange feed). The header
+  now shows **both** "Closed" and "Live" so the difference is explicit.
 - **Actionable trade plan** — for every setup the tool tells you:
   - **Order type** — *market* if the breakout is already confirmed (enter now), or
     *limit* if price is still inside the box (a pending buy-stop just above the box
@@ -180,14 +203,16 @@ before trusting live signals.
 python -m pytest backend/tests
 ```
 
-94 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
+121 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
 values), box lifecycle rules (wick-pierce rejection, breakout/breakdown,
 nesting, staleness), risk math, recommendation gating, the API end-to-end,
 bulk scanning, chart data, cache status, history logging, live config editing
 (including atomicity), the earnings guard, rate limiting, API-key auth, crypto
-support (asset-type filters, fractional sizing, adaptive price precision), and
-the trade plan (market/limit order selection, TP/SL levels, profit:loss ratio,
-dollar profit vs loss, leverage identification).
+support (asset-type filters, fractional sizing, adaptive price precision), the
+trade plan (market/limit order selection, TP/SL levels, profit:loss ratio,
+dollar profit vs loss, leverage identification), and the Telegram notifier
+(number formatting, auto-calculations, message template, TradingView URL, the
+send path with HTTP mocked, and the signal watcher's dedupe + dispatch).
 
 ## Roadmap items intentionally deferred
 

@@ -229,6 +229,20 @@ header h1 {
   margin: 4px 0 10px;
 }
 
+.price-line {
+  margin: 6px 0 2px;
+  font-size: 1.05rem;
+}
+
+.closed-price {
+  font-weight: 700;
+}
+
+.live-price {
+  color: var(--green);
+  font-weight: 700;
+}
+
 .explanation {
   font-size: 1rem;
 }
@@ -407,6 +421,18 @@ header h1 {
   color: var(--muted);
   font-size: 0.78rem;
   margin-top: 8px;
+}
+
+.telegram-send {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+.telegram-send .status {
+  padding: 0;
 }
 
 /* --- leverage --- */

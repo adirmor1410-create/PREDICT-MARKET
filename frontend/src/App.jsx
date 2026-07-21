@@ -10,6 +10,7 @@ import ScannerView from './components/ScannerView.jsx'
 import WatchlistView from './components/WatchlistView.jsx'
 import SettingsView from './components/SettingsView.jsx'
 import { addToWatchlist, inWatchlist, removeFromWatchlist } from './watchlist.js'
+import { fmtPrice } from './format.js'
 
 const REC_CLASS = {
   'Strong Buy': 'rec-strong-buy',
@@ -147,6 +148,19 @@ export default function App() {
                       {watched ? '★ In watchlist' : '☆ Add to watchlist'}
                     </button>
                   </div>
+                  <div className="price-line">
+                    <span className="closed-price" title="Signals use the last closed daily candle">
+                      Closed {fmtPrice(result.meta?.closed_price)}
+                    </span>
+                    {result.meta?.live_price != null && (
+                      <span
+                        className="live-price"
+                        title="Current live price. May differ from the closed candle and from TradingView (which uses an exchange feed)."
+                      >
+                        · Live {fmtPrice(result.meta.live_price)}
+                      </span>
+                    )}
+                  </div>
                   <div className="asof">
                     as of {result.as_of} (last closed daily candle)
                     {freshness(result.meta) && <> · {freshness(result.meta)}</>}
@@ -166,6 +180,7 @@ export default function App() {
 
               <RiskCard
                 risk={result.risk}
+                ticker={result.ticker}
                 equity={equity}
                 riskPct={riskPct}
                 onEquityChange={setEquity}

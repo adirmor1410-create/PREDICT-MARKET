@@ -7,6 +7,7 @@ import os
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Lock
 
@@ -30,8 +31,18 @@ from .engine.analyzer import analyze_ticker
 from .engine.boxes import detect_boxes
 from .engine.util import price_decimals, round_price
 from .history import HistoryStore
+from .notify import SignalWatcher, TelegramError, TelegramNotifier, signal_params
+from .notify.signals import SentStore
 
-app = FastAPI(title="Darvas Box Scanner", version="2.0.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    _start_signal_watcher()   # defined below; module is fully loaded by startup
+    yield
+    if _watcher:
+        _watcher.stop()
+
+
+app = FastAPI(title="Darvas Box Scanner", version="2.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -43,6 +54,8 @@ app.add_middleware(
 _cfg_file = load_config()
 _provider = make_provider(_cfg_file)
 _history = HistoryStore(os.environ.get("HISTORY_DB") or "history.sqlite")
+_notifier = TelegramNotifier()
+_watcher: SignalWatcher | None = None
 
 # --------------------------------------------------------------------------
 # Middleware: optional API-key auth + per-IP rate limiting
@@ -271,6 +284,87 @@ def history_csv(ticker: str):
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{ticker.upper()}_history.csv"'},
     )
+
+
+# --------------------------------------------------------------------------
+# Telegram signal alerts
+# --------------------------------------------------------------------------
+
+def _analyze_for_alert(sym: str) -> dict:
+    return analyze_ticker(sym, _provider, get_config(), asset_type=asset_type_of(sym))
+
+
+@app.get("/api/notify/status")
+def notify_status():
+    cfg = get_config().get("signals", {})
+    return {
+        "configured": _notifier.configured,
+        "watch": cfg.get("watch", []),
+        "poll_seconds": cfg.get("poll_seconds", 300),
+        "min_recommendation": cfg.get("min_recommendation", "Buy"),
+        "running": bool(_watcher and _watcher._thread and _watcher._thread.is_alive()),
+    }
+
+
+@app.post("/api/notify/test")
+def notify_test():
+    """Send a sample signal so you can verify the bot token / chat id / format."""
+    if not _notifier.configured:
+        raise HTTPException(status_code=400,
+                            detail="Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID first.")
+    try:
+        res = _notifier.send_signal(
+            symbol="BTC-USD", entry_price=65230.03, stop_price=61200.00,
+            target_price=73290.06, account_equity=10000, risk_percent=1.0,
+            asset_type="crypto",
+        )
+    except TelegramError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not res.get("ok"):
+        raise HTTPException(status_code=502, detail=res.get("error"))
+    return res
+
+
+@app.post("/api/notify/signal/{ticker}")
+def notify_signal(ticker: str):
+    """Analyze one ticker and, if it's an actionable signal, send it to Telegram."""
+    if not _notifier.configured:
+        raise HTTPException(status_code=400,
+                            detail="Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID first.")
+    try:
+        result = analyze_ticker(ticker, _provider, get_config(),
+                                asset_type=asset_type_of(ticker))
+    except (DataUnavailableError, ValueError) as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    if not result["risk"]["valid"]:
+        return {"ok": False, "sent": False,
+                "reason": f"No actionable entry ({result['recommendation']})."}
+    try:
+        res = _notifier.send_signal(**signal_params(result))
+    except TelegramError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not res.get("ok"):
+        raise HTTPException(status_code=502, detail=res.get("error"))
+    return {"ok": True, "sent": True, "recommendation": result["recommendation"],
+            "message_id": res.get("message_id")}
+
+
+def _start_signal_watcher():
+    """Launch the background signal watcher when Telegram is configured and a
+    server-side watch list is present."""
+    global _watcher
+    cfg = get_config().get("signals", {})
+    watch = cfg.get("watch") or []
+    if _notifier.configured and watch:
+        _watcher = SignalWatcher(
+            notifier=_notifier,
+            analyze_fn=_analyze_for_alert,
+            symbols=[s.upper() for s in watch],
+            min_recommendation=cfg.get("min_recommendation", "Buy"),
+            poll_seconds=float(cfg.get("poll_seconds", 300)),
+            sent_store=SentStore(os.environ.get("SIGNALS_DB") or "signals.sqlite"),
+        )
+        _watcher.start()
 
 
 # --------------------------------------------------------------------------

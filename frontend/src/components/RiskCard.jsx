@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { api } from '../api.js'
 import { fmtPrice, fmtShares } from '../format.js'
 
 const ORDER_LABEL = {
@@ -6,8 +8,24 @@ const ORDER_LABEL = {
   none: 'No entry',
 }
 
-export default function RiskCard({ risk, equity, riskPct, onEquityChange, onRiskPctChange }) {
+export default function RiskCard({ risk, ticker, equity, riskPct, onEquityChange, onRiskPctChange }) {
   const lev = risk.leverage || {}
+  const [tg, setTg] = useState(null) // {ok, msg}
+  const [sending, setSending] = useState(false)
+
+  const sendTelegram = async () => {
+    setSending(true)
+    setTg(null)
+    try {
+      const res = await api(`/api/notify/signal/${encodeURIComponent(ticker)}`, { method: 'POST' })
+      setTg({ ok: res.sent, msg: res.sent ? 'Signal sent to Telegram ✓' : res.reason })
+    } catch (e) {
+      setTg({ ok: false, msg: e.message })
+    } finally {
+      setSending(false)
+    }
+  }
+
   return (
     <section className="card">
       <h2>Trade plan</h2>
@@ -97,6 +115,15 @@ export default function RiskCard({ risk, equity, riskPct, onEquityChange, onRisk
         {lev.available && <span className="lev-sized">sized here at {lev.sized_at}</span>}
         {lev.note && <p className="lev-note">{lev.note}</p>}
       </div>
+
+      {risk.valid && (
+        <div className="telegram-send">
+          <button className="primary" onClick={sendTelegram} disabled={sending}>
+            {sending ? 'Sending…' : '📤 Send to Telegram'}
+          </button>
+          {tg && <span className={tg.ok ? 'status ok' : 'status error'}>{tg.msg}</span>}
+        </div>
+      )}
 
       <div className="risk-inputs">
         <label>

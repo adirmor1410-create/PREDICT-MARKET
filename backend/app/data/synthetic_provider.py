@@ -18,6 +18,17 @@ FREQ = {"daily": "B", "weekly": "W-FRI", "4h": "4h"}
 
 
 class SyntheticProvider(MarketDataProvider):
+    def live_price(self, symbol: str):
+        """Deterministic 'live' price: last daily close nudged slightly, so the
+        demo shows a live/closed difference like the real feed does."""
+        df = self.fetch(symbol, "daily")
+        if df.empty:
+            return None
+        last = float(df["close"].iloc[-1])
+        seed = zlib.crc32(("live" + symbol.upper()).encode()) & 0xFFFF
+        drift = (seed / 0xFFFF - 0.5) * 0.02  # +/-1%
+        return round(last * (1 + drift), 4)
+
     def next_earnings(self, symbol: str):
         """Deterministic fake earnings date: some symbols report soon, some far
         out, some have no known date — so the earnings guard is demoable."""

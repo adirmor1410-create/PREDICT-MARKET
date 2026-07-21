@@ -79,6 +79,16 @@ server:
   scan_batch_max: 30          # max tickers per /api/scan call
   scan_workers: 4             # concurrent analyses inside one scan batch
 
+# --- Telegram signal alerts ---
+# Bot token & chat id come from the environment (never commit secrets):
+#   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+# When both are set AND signals.watch is non-empty, the server polls those
+# symbols and sends a Telegram alert on each new actionable signal.
+signals:
+  watch: []                   # e.g. [BTC-USD, ETH-USD, AAPL] — server-side alert list
+  poll_seconds: 300           # how often to re-scan the watch list
+  min_recommendation: Buy     # Buy | Strong Buy — minimum to alert on
+
 # --- Recommendation bands ---
 recommendation:
   strong_buy_min: 75          # also requires full MTF alignment + confirmed breakout

@@ -10,4 +10,7 @@ frontend/dist/
 
 # Runtime artifacts
 data_cache.sqlite
+history.sqlite
+signals.sqlite
+profiles.json
 *.log

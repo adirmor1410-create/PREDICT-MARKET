@@ -46,6 +46,32 @@ class YFinanceProvider(MarketDataProvider):
         # Drop the still-forming bar: only closed candles reach the engine.
         return raw.iloc[:-1] if len(raw) > 1 else raw
 
+    def live_price(self, symbol: str) -> float | None:
+        """Most recent price from Yahoo's fast_info, falling back to the last
+        1-minute close. Best-effort; returns None if unavailable."""
+        try:
+            fi = yf.Ticker(symbol).fast_info
+            for key in ("last_price", "lastPrice", "last_close"):
+                try:
+                    v = fi[key] if not hasattr(fi, "get") else fi.get(key)
+                except (KeyError, TypeError):
+                    v = None
+                if v:
+                    return float(v)
+        except Exception:
+            pass
+        try:
+            intraday = yf.download(symbol, period="1d", interval="1m",
+                                   auto_adjust=True, progress=False, threads=False)
+            if intraday is not None and not intraday.empty:
+                close = intraday["Close"]
+                if hasattr(close, "iloc"):
+                    val = close.iloc[-1]
+                    return float(val.iloc[0] if hasattr(val, "iloc") else val)
+        except Exception:
+            pass
+        return None
+
     def next_earnings(self, symbol: str) -> dt.date | None:
         """Next scheduled earnings date from Yahoo's calendar (best-effort)."""
         try:
