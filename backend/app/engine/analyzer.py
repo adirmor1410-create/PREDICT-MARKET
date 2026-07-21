@@ -27,14 +27,15 @@ from .scoring import (
     rvol_score,
 )
 from .trend import daily_trend, weekly_trend
+from .util import round_price
 
 
 def _box_payload(scan, df: pd.DataFrame) -> list[dict[str, Any]]:
     out = []
     for b in scan.boxes:
         d = asdict(b)
-        d["top"] = round(b.top, 2)
-        d["bottom"] = round(b.bottom, 2)
+        d["top"] = round_price(b.top)
+        d["bottom"] = round_price(b.bottom)
         d["top_date"] = str(df.index[b.top_index].date())
         # Unix times (seconds) so the chart can draw the box as a rectangle.
         d["start_time"] = int(df.index[b.top_index].timestamp())
@@ -85,6 +86,7 @@ def analyze_ticker(
     account_equity: float | None = None,
     risk_pct: float | None = None,
     refresh: bool = False,
+    fractional: bool = False,
 ) -> dict[str, Any]:
     ticker = ticker.strip().upper()
 
@@ -172,6 +174,7 @@ def analyze_ticker(
         cfg=cfg,
         account_equity=account_equity,
         risk_pct=risk_pct,
+        fractional=fractional,
     )
 
     # --- Step 9: explanation (reads results only; never influences the score) ---
@@ -209,17 +212,17 @@ def analyze_ticker(
             "earnings_penalty": earnings["penalty"],
             "alignment": asdict(alignment),
             "trend": {
-                "price": round(daily_state.price, 2),
-                "ema_fast": round(daily_state.ema_fast, 2),
-                "ema_slow": round(daily_state.ema_slow, 2),
+                "price": round_price(daily_state.price),
+                "ema_fast": round_price(daily_state.ema_fast),
+                "ema_slow": round_price(daily_state.ema_slow),
                 "aligned_long": daily_state.aligned_long,
                 "adx": round(daily_state.adx, 1) if daily_state.adx is not None else None,
                 "adx_ok": daily_state.adx_ok,
             },
             "weekly": {
                 "up": weekly_state.up,
-                "close": round(weekly_state.close, 2),
-                "ema": round(weekly_state.ema, 2),
+                "close": round_price(weekly_state.close),
+                "ema": round_price(weekly_state.ema),
                 "ema_rising": weekly_state.ema_rising,
             },
             "rvol": round(rvol_value, 2) if rvol_value is not None else None,

@@ -10,6 +10,7 @@ from .boxes import BreakoutSignal
 from .context import MarketContext
 from .scoring import Alignment, ConfidenceBreakdown
 from .trend import TrendState
+from .util import price_decimals
 
 
 def _macro_phrase(ctx: MarketContext) -> str:
@@ -50,21 +51,24 @@ def build_explanation(
     rvol_txt = f"{rvol_value:.1f}x" if rvol_value is not None and rvol_value == rvol_value else "n/a"
     sentences: list[str] = []
 
+    def px(v: float) -> str:
+        return f"{v:.{price_decimals(v)}f}"
+
     if breakout_daily.status == "breakout":
         sentences.append(
             f"{recommendation} issued: {ticker} cleared its {box_periods}-day Darvas box top "
-            f"({breakout_daily.box.top:.2f}) on {rvol_txt} relative volume, "
+            f"({px(breakout_daily.box.top)}) on {rvol_txt} relative volume, "
             f"{'verified by' if daily.aligned_long else 'but lacking'} daily EMA alignment, in {_macro_phrase(ctx)}."
         )
     elif breakout_daily.status == "breakdown":
         sentences.append(
             f"{recommendation} issued: {ticker} closed below its Darvas box floor "
-            f"({breakout_daily.box.bottom:.2f}), a breakdown signal, in {_macro_phrase(ctx)}."
+            f"({px(breakout_daily.box.bottom)}), a breakdown signal, in {_macro_phrase(ctx)}."
         )
     elif breakout_daily.status == "inside_box":
         sentences.append(
             f"{recommendation} issued: {ticker} is consolidating inside a Darvas box "
-            f"({breakout_daily.box.bottom:.2f}-{breakout_daily.box.top:.2f}) with no confirmed "
+            f"({px(breakout_daily.box.bottom)}-{px(breakout_daily.box.top)}) with no confirmed "
             f"closing breakout yet, in {_macro_phrase(ctx)}."
         )
     else:

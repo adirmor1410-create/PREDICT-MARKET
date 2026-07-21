@@ -22,11 +22,13 @@ from .data import DataUnavailableError, make_provider
 from .data.symbols import (
     describe_lists,
     get_list_symbols,
+    is_crypto,
     list_sectors,
     search_symbols,
 )
 from .engine.analyzer import analyze_ticker
 from .engine.boxes import detect_boxes
+from .engine.util import price_decimals, round_price
 from .history import HistoryStore
 
 app = FastAPI(title="Darvas Box Scanner", version="2.0.0")
@@ -92,9 +94,10 @@ def search(
     sector: str | None = Query(None, max_length=40),
     index: str | None = Query(None, max_length=20),
     cap: str | None = Query(None, pattern="^(large|mid|small)$"),
+    asset_type: str | None = Query(None, pattern="^(stock|crypto)$"),
 ):
-    """Search-as-you-type autocomplete with optional sector/index/cap filters."""
-    return {"query": q, "results": search_symbols(q, limit, sector, index, cap)}
+    """Search-as-you-type autocomplete with optional sector/index/cap/type filters."""
+    return {"query": q, "results": search_symbols(q, limit, sector, index, cap, asset_type)}
 
 
 @app.get("/api/sectors")
@@ -135,6 +138,7 @@ def analyze(
         result = analyze_ticker(
             ticker, _provider, get_config(),
             account_equity=equity, risk_pct=risk_pct, refresh=refresh,
+            fractional=is_crypto(ticker),
         )
     except DataUnavailableError as e:
         raise HTTPException(status_code=502, detail=f"Market data unavailable: {e}")
@@ -169,7 +173,8 @@ def scan(req: ScanRequest):
     def one(sym: str) -> dict:
         try:
             r = analyze_ticker(sym, _provider, cfg,
-                               account_equity=req.equity, risk_pct=req.risk_pct)
+                               account_equity=req.equity, risk_pct=req.risk_pct,
+                               fractional=is_crypto(sym))
             _history.record(r, source="scan")
             return {
                 "ticker": sym,
@@ -216,18 +221,18 @@ def candles(
     candles_out = [
         {
             "time": int(ts.timestamp()),
-            "open": round(float(row["open"]), 4),
-            "high": round(float(row["high"]), 4),
-            "low": round(float(row["low"]), 4),
-            "close": round(float(row["close"]), 4),
+            "open": round_price(float(row["open"])),
+            "high": round_price(float(row["high"])),
+            "low": round_price(float(row["low"])),
+            "close": round_price(float(row["close"])),
             "volume": float(row["volume"]),
         }
         for ts, row in df.iterrows()
     ]
     boxes_out = [
         {
-            "top": round(b.top, 4),
-            "bottom": round(b.bottom, 4),
+            "top": round_price(b.top),
+            "bottom": round_price(b.bottom),
             "start_time": int(df.index[b.top_index].timestamp()),
             "end_time": int(df.index[b.end_index].timestamp()) if b.end_index is not None else None,
             "outcome": b.outcome,
@@ -235,7 +240,9 @@ def candles(
         }
         for b in scan_res.boxes
     ]
+    last_close = candles_out[-1]["close"] if candles_out else 1.0
     return {"ticker": ticker.upper(), "timeframe": timeframe,
+            "price_decimals": price_decimals(last_close),
             "candles": candles_out, "boxes": boxes_out}
 
 

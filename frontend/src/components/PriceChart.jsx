@@ -130,6 +130,8 @@ export default function PriceChart({ ticker, risk }) {
           rightPriceScale: { borderColor: '#2a2f3a' },
           crosshair: { mode: 0 },
         })
+        // Adaptive price precision so low-priced crypto doesn't collapse to 0.00.
+        const decimals = body.price_decimals ?? 2
         const series = chart.addSeries(CandlestickSeries, {
           upColor: '#22c55e',
           downColor: '#ef4444',
@@ -137,6 +139,7 @@ export default function PriceChart({ ticker, risk }) {
           borderDownColor: '#ef4444',
           wickUpColor: '#22c55e',
           wickDownColor: '#ef4444',
+          priceFormat: { type: 'price', precision: decimals, minMove: 10 ** -decimals },
         })
         series.setData(body.candles)
 

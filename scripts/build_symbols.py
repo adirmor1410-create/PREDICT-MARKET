@@ -21,6 +21,52 @@ SOURCES = {
 }
 SP500_URL = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
 
+# Top cryptocurrencies (Yahoo Finance symbols, ranked roughly by market cap).
+# Curated: exchange listings don't cover crypto. Stablecoins excluded — there
+# is nothing to scan in an asset pegged to $1.
+CRYPTO = [
+    ("BTC-USD", "Bitcoin"),
+    ("ETH-USD", "Ethereum"),
+    ("BNB-USD", "BNB"),
+    ("SOL-USD", "Solana"),
+    ("XRP-USD", "XRP"),
+    ("DOGE-USD", "Dogecoin"),
+    ("ADA-USD", "Cardano"),
+    ("TRX-USD", "TRON"),
+    ("TON11419-USD", "Toncoin"),
+    ("AVAX-USD", "Avalanche"),
+    ("LINK-USD", "Chainlink"),
+    ("SHIB-USD", "Shiba Inu"),
+    ("DOT-USD", "Polkadot"),
+    ("SUI20947-USD", "Sui"),
+    ("BCH-USD", "Bitcoin Cash"),
+    ("LTC-USD", "Litecoin"),
+    ("NEAR-USD", "NEAR Protocol"),
+    ("UNI7083-USD", "Uniswap"),
+    ("APT21794-USD", "Aptos"),
+    ("ICP-USD", "Internet Computer"),
+    ("XLM-USD", "Stellar"),
+    ("ETC-USD", "Ethereum Classic"),
+    ("POL28321-USD", "Polygon (POL)"),
+    ("FIL-USD", "Filecoin"),
+    ("ARB11841-USD", "Arbitrum"),
+    ("OP-USD", "Optimism"),
+    ("HBAR-USD", "Hedera"),
+    ("VET-USD", "VeChain"),
+    ("ATOM-USD", "Cosmos"),
+    ("INJ-USD", "Injective"),
+    ("XMR-USD", "Monero"),
+    ("RNDR-USD", "Render"),
+    ("AAVE-USD", "Aave"),
+    ("ALGO-USD", "Algorand"),
+    ("GRT6719-USD", "The Graph"),
+    ("STX4847-USD", "Stacks"),
+    ("IMX10603-USD", "Immutable"),
+    ("MKR-USD", "Maker"),
+    ("SAND-USD", "The Sandbox"),
+    ("PEPE24478-USD", "Pepe"),
+]
+
 # Always include the market-context references and common ETFs.
 EXTRAS = [
     {"symbol": "SPY", "name": "SPDR S&P 500 ETF Trust", "exchange": "AMEX"},
@@ -62,6 +108,7 @@ def main() -> int:
                 "symbol": sym,
                 "name": name,
                 "exchange": exchange,
+                "asset_type": "stock",
                 "sector": (row.get("sector") or "").strip() or None,
                 "market_cap": parse_market_cap(row.get("marketCap")),
                 "indexes": [],
@@ -84,9 +131,23 @@ def main() -> int:
     for s in sorted(nasdaq, key=lambda s: -s["market_cap"])[:100]:
         s["indexes"].append("nasdaq100")
 
+    # Cryptocurrencies: curated list, ranked -> "crypto" index membership.
+    # Rank stored as market_cap proxy so the scanner hits the majors first.
+    for rank, (sym, name) in enumerate(CRYPTO):
+        seen[sym] = {
+            "symbol": sym,
+            "name": name,
+            "exchange": "CRYPTO",
+            "asset_type": "crypto",
+            "sector": "Cryptocurrency",
+            "market_cap": float(len(CRYPTO) - rank),  # descending rank proxy
+            "indexes": ["crypto"],
+        }
+
     for extra in EXTRAS:
         entry = seen.setdefault(extra["symbol"], {})
         entry.update(extra)
+        entry.setdefault("asset_type", "index")
         entry.setdefault("sector", None)
         entry.setdefault("market_cap", 0.0)
         entry.setdefault("indexes", [])
@@ -96,7 +157,9 @@ def main() -> int:
     OUT.write_text(json.dumps(symbols, separators=(",", ":")))
     n_sp = sum(1 for s in symbols if "sp500" in s["indexes"])
     n_ndx = sum(1 for s in symbols if "nasdaq100" in s["indexes"])
-    print(f"wrote {len(symbols)} symbols ({n_sp} S&P 500, {n_ndx} Nasdaq-100) -> {OUT}")
+    n_crypto = sum(1 for s in symbols if s.get("asset_type") == "crypto")
+    print(f"wrote {len(symbols)} symbols ({n_sp} S&P 500, {n_ndx} Nasdaq-100, "
+          f"{n_crypto} crypto) -> {OUT}")
     return 0
 
 

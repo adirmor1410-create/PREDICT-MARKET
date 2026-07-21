@@ -1,4 +1,5 @@
 import { inWatchlist } from '../watchlist.js'
+import { fmtPrice } from '../format.js'
 
 const REC_CLASS = {
   'Strong Buy': 'rec-strong-buy',
@@ -43,7 +44,7 @@ export default function ResultsTable({ rows, onAnalyze, onToggleWatch, watchVers
                   {r.recommendation}
                 </span>
               </td>
-              <td className="num">${r.price}</td>
+              <td className="num">{fmtPrice(r.price)}</td>
               <td>{r.breakout.replace('_', ' ')}</td>
               <td className="num">{r.rvol ?? '—'}</td>
               <td>

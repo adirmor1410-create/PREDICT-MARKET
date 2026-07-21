@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import useDebounce from '../useDebounce.js'
+import { api } from '../api.js'
+
+const TYPES = [
+  ['', 'All'],
+  ['stock', 'Stocks'],
+  ['crypto', 'Crypto'],
+]
 
 export default function SearchBar({ onSelect }) {
   const [query, setQuery] = useState('')
+  const [assetType, setAssetType] = useState('')
   const [suggestions, setSuggestions] = useState([])
   const [open, setOpen] = useState(false)
   const [highlight, setHighlight] = useState(-1)
@@ -19,8 +27,9 @@ export default function SearchBar({ onSelect }) {
       return
     }
     let cancelled = false
-    fetch(`/api/search?q=${encodeURIComponent(q)}`)
-      .then((r) => r.json())
+    const params = new URLSearchParams({ q })
+    if (assetType) params.set('asset_type', assetType)
+    api(`/api/search?${params}`)
       .then((body) => {
         if (cancelled) return
         setSuggestions(body.results || [])
@@ -31,7 +40,7 @@ export default function SearchBar({ onSelect }) {
     return () => {
       cancelled = true
     }
-  }, [debounced])
+  }, [debounced, assetType])
 
   useEffect(() => {
     const close = (e) => {
@@ -68,10 +77,23 @@ export default function SearchBar({ onSelect }) {
 
   return (
     <div className="search" ref={boxRef}>
+      <div className="asset-toggle" role="tablist" aria-label="Asset type">
+        {TYPES.map(([value, label]) => (
+          <button
+            key={value || 'all'}
+            role="tab"
+            aria-selected={assetType === value}
+            className={assetType === value ? 'active' : ''}
+            onClick={() => setAssetType(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       <input
         type="text"
         value={query}
-        placeholder="Search a ticker… (e.g. AAPL, NVDA, Tesla)"
+        placeholder="Search a ticker… (e.g. AAPL, NVDA, Bitcoin, ETH-USD)"
         onChange={(e) => setQuery(e.target.value)}
         onFocus={() => suggestions.length > 0 && setOpen(true)}
         onKeyDown={onKeyDown}
@@ -89,7 +111,9 @@ export default function SearchBar({ onSelect }) {
             >
               <span className="sym">{s.symbol}</span>
               <span className="name">{s.name}</span>
-              <span className="exch">{s.exchange}</span>
+              <span className={`exch ${s.asset_type === 'crypto' ? 'crypto' : ''}`}>
+                {s.asset_type === 'crypto' ? 'CRYPTO' : s.exchange}
+              </span>
             </li>
           ))}
         </ul>

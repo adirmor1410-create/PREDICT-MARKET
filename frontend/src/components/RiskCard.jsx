@@ -1,3 +1,5 @@
+import { fmtPrice, fmtShares } from '../format.js'
+
 export default function RiskCard({ risk, equity, riskPct, onEquityChange, onRiskPctChange }) {
   return (
     <section className="card">
@@ -6,15 +8,15 @@ export default function RiskCard({ risk, equity, riskPct, onEquityChange, onRisk
         <div className="risk-grid">
           <div className="risk-item">
             <span className="k">Entry</span>
-            <span className="v">${risk.entry.toFixed(2)}</span>
+            <span className="v">{fmtPrice(risk.entry)}</span>
           </div>
           <div className="risk-item">
             <span className="k">Stop (ATR-based)</span>
-            <span className="v stop">${risk.stop.toFixed(2)}</span>
+            <span className="v stop">{fmtPrice(risk.stop)}</span>
           </div>
           <div className="risk-item">
             <span className="k">Target ({risk.target_r_multiple}R)</span>
-            <span className="v target">${risk.target.toFixed(2)}</span>
+            <span className="v target">{fmtPrice(risk.target)}</span>
           </div>
           <div className="risk-item">
             <span className="k">Reward : Risk</span>
@@ -25,7 +27,7 @@ export default function RiskCard({ risk, equity, riskPct, onEquityChange, onRisk
           <div className="risk-item">
             <span className="k">Position size</span>
             <span className="v">
-              {risk.shares} shares (${risk.position_value.toLocaleString()})
+              {fmtShares(risk.shares, risk.fractional)} (${risk.position_value.toLocaleString()})
             </span>
           </div>
           <div className="risk-item">

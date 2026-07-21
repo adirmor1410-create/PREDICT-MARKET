@@ -10,12 +10,18 @@ target, position size) — computed by a deterministic Darvas-box decision engin
 
 ## Features
 
+- **Stocks & crypto** — search and analyze both. Crypto uses Yahoo `BTC-USD`-style
+  symbols (40 top coins built in), an "All / Stocks / Crypto" search filter, a
+  "Crypto" scan universe, and **fractional position sizing** (a $10k account can
+  buy 0.1 BTC — whole-unit sizing would return zero). Prices display with adaptive
+  precision so sub-cent coins (SHIB, PEPE) don't collapse to "$0.00". The earnings
+  guard is automatically inert for crypto (no earnings).
 - **Price chart with box overlays** — candlestick chart (daily / 4H) with Darvas
   boxes drawn as shaded rectangles, breakout (▲) / breakdown (▼) markers, and
   dashed entry / stop / target lines.
-- **Bulk scanner** — scan the S&P 500, the largest 100 Nasdaq stocks, or a
-  custom list; filter by sector, market-cap bucket, recommendation and minimum
-  score; results sorted by confidence with live progress.
+- **Bulk scanner** — scan the S&P 500, the largest 100 Nasdaq stocks, top crypto,
+  or a custom list; filter by sector, market-cap bucket, recommendation and
+  minimum score; results sorted by confidence with live progress.
 - **Watchlist** — save tickers client-side (localStorage), one-click batch
   refresh of live scores.
 - **Analysis history** — every analysis is logged to SQLite; score-over-time
@@ -104,12 +110,13 @@ The engine is fully deterministic: same candles in, same score out.
 
 ### API
 
-- `GET /api/search?q=NVD&sector=Technology&index=sp500&cap=large` — autocomplete
-  with filters over a 6,700+ symbol static database
+- `GET /api/search?q=BTC&asset_type=crypto&sector=Technology&index=sp500&cap=large`
+  — autocomplete with filters over a 6,700+ symbol static database (stocks + crypto)
 - `GET /api/analyze/{ticker}?equity=25000&risk_pct=1&refresh=true` — full analysis
+  (crypto tickers like `BTC-USD` get fractional position sizing automatically)
 - `POST /api/scan` — bulk scan `{tickers, recommendations?, min_score?}` (batched)
 - `GET /api/candles/{ticker}?timeframe=daily|4h|weekly` — OHLCV + boxes for the chart
-- `GET /api/lists` / `GET /api/lists/{sp500|nasdaq100}` — pre-built scan universes
+- `GET /api/lists` / `GET /api/lists/{sp500|nasdaq100|crypto}` — pre-built scan universes
 - `GET /api/sectors` — sector list for filters
 - `GET /api/cache/status/{ticker}` — cache age per timeframe
 - `GET /api/history/{ticker}` / `GET /api/history/{ticker}/csv` — analysis log
@@ -159,11 +166,12 @@ before trusting live signals.
 python -m pytest backend/tests
 ```
 
-69 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
+86 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
 values), box lifecycle rules (wick-pierce rejection, breakout/breakdown,
 nesting, staleness), risk math, recommendation gating, the API end-to-end,
 bulk scanning, chart data, cache status, history logging, live config editing
-(including atomicity), the earnings guard, rate limiting and API-key auth.
+(including atomicity), the earnings guard, rate limiting, API-key auth, and
+crypto support (asset-type filters, fractional sizing, adaptive price precision).
 
 ## Roadmap items intentionally deferred
 

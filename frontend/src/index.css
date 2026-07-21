@@ -53,6 +53,28 @@ header h1 {
   margin-bottom: 24px;
 }
 
+.asset-toggle {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.asset-toggle button {
+  background: #10151c;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 5px 14px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.85rem;
+}
+
+.asset-toggle button.active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 .search input {
   width: 100%;
   padding: 14px 18px;
@@ -111,6 +133,11 @@ header h1 {
 .suggestions .exch {
   color: var(--muted);
   font-size: 0.8rem;
+}
+
+.suggestions .exch.crypto {
+  color: #f5a623;
+  font-weight: 700;
 }
 
 /* --- status --- */
