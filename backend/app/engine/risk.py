@@ -1,29 +1,51 @@
-"""Step 8: ATR-based risk management and position sizing."""
+"""Step 8: ATR-based risk management, order plan, and position sizing.
+
+Produces a complete, actionable trade plan:
+  - order type (market vs limit) and the entry price to use
+  - stop-loss (SL) and take-profit (TP) levels
+  - reward:risk ratio and the actual dollar profit vs dollar loss for the sized
+    position
+  - whether leverage is typically available for the asset class
+"""
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from .util import round_price
 
 
 @dataclass
 class RiskPlan:
-    entry: float
-    stop: float
+    # --- order ---
+    order_type: str                 # 'market' | 'limit' | 'none'
+    entry: float                    # price to enter at
+    entry_note: str
+    # --- levels ---
+    stop: float                     # stop-loss (SL)
+    target: float                   # take-profit (TP)
+    stop_loss: float                # explicit alias of `stop`
+    take_profit: float              # explicit alias of `target`
     risk_per_share: float
-    target: float
     target_r_multiple: float
-    reward_risk: float
+    # --- ratio & money ---
+    reward_risk: float              # profit:loss ratio (e.g. 2.0 == 1:2)
+    profit_loss_ratio: str          # human form, e.g. "1 : 2.0"
     meets_min_rr: bool
+    potential_profit: float         # $ if TP hit
+    potential_loss: float           # $ if SL hit
+    risk_amount: float              # alias of potential_loss
+    # --- sizing ---
     shares: float
+    fractional: bool
     position_value: float
-    risk_amount: float          # dollars at risk if stopped out
     account_equity: float
     risk_pct: float
     atr: float
-    fractional: bool            # crypto trades in fractional units
-    valid: bool
+    # --- leverage ---
+    leverage: dict[str, Any] = field(default_factory=dict)
+    valid: bool = True
     reason: str | None = None
 
 
@@ -34,6 +56,32 @@ def _size(shares_exact: float, fractional: bool) -> float:
     return float(math.floor(shares_exact))
 
 
+def _leverage_for(asset_type: str, cfg: dict) -> dict[str, Any]:
+    lev = cfg.get("leverage", {})
+    info = lev.get(asset_type) or lev.get("stock") or {}
+    return {
+        "available": bool(info.get("available", False)),
+        "typical_max": info.get("typical_max", 1),
+        "note": info.get("note", ""),
+        "sized_at": "1x (unleveraged)",
+    }
+
+
+def _invalid(order_type: str, entry: float, atr_value: float, cfg: dict,
+             equity: float, pct: float, fractional: bool, asset_type: str,
+             reason: str, entry_note: str = "") -> RiskPlan:
+    tr = float(cfg["target_r_multiple"])
+    return RiskPlan(
+        order_type=order_type, entry=round_price(entry), entry_note=entry_note,
+        stop=0.0, target=0.0, stop_loss=0.0, take_profit=0.0, risk_per_share=0.0,
+        target_r_multiple=tr, reward_risk=0.0, profit_loss_ratio="n/a",
+        meets_min_rr=False, potential_profit=0.0, potential_loss=0.0, risk_amount=0.0,
+        shares=0, fractional=fractional, position_value=0.0, account_equity=equity,
+        risk_pct=pct, atr=round_price(atr_value),
+        leverage=_leverage_for(asset_type, cfg), valid=False, reason=reason,
+    )
+
+
 def build_risk_plan(
     entry: float,
     box_floor: float,
@@ -42,6 +90,9 @@ def build_risk_plan(
     account_equity: float | None = None,
     risk_pct: float | None = None,
     fractional: bool = False,
+    order_type: str = "market",
+    entry_note: str = "",
+    asset_type: str = "stock",
 ) -> RiskPlan:
     entry = float(entry)
     box_floor = float(box_floor)
@@ -52,42 +103,51 @@ def build_risk_plan(
     target_r = float(cfg["target_r_multiple"])
     min_rr = float(cfg["risk_reward_min"])
 
+    if order_type == "none":
+        return _invalid(order_type, entry, atr_value, cfg, equity, pct, fractional,
+                        asset_type, reason=entry_note or "No long entry setup.",
+                        entry_note=entry_note)
+
     stop = box_floor - atr_mult * atr_value
     risk_per_share = entry - stop
 
     if risk_per_share <= 0 or entry <= 0 or atr_value <= 0:
-        return RiskPlan(
-            entry=round_price(entry), stop=round_price(stop), risk_per_share=0.0,
-            target=0.0, target_r_multiple=target_r, reward_risk=0.0,
-            meets_min_rr=False, shares=0, position_value=0.0, risk_amount=0.0,
-            account_equity=equity, risk_pct=pct, atr=round_price(atr_value),
-            fractional=fractional,
-            valid=False, reason="Stop is at or above entry; no viable long setup.",
-        )
+        return _invalid(order_type, entry, atr_value, cfg, equity, pct, fractional,
+                        asset_type, reason="Stop is at or above entry; no viable long setup.",
+                        entry_note=entry_note)
 
     target = entry + risk_per_share * target_r
     reward_risk = (target - entry) / risk_per_share
     risk_budget = equity * (pct / 100.0)
     shares_exact = risk_budget / risk_per_share
-    # Never size a position larger than the account can buy.
-    max_affordable = equity / entry
-    shares = _size(min(shares_exact, max_affordable), fractional)
-    shares = max(0.0, shares)
+    max_affordable = equity / entry            # never larger than buying power (1x)
+    shares = max(0.0, _size(min(shares_exact, max_affordable), fractional))
+
+    potential_loss = round(shares * risk_per_share, 2)
+    potential_profit = round(shares * (target - entry), 2)
 
     return RiskPlan(
+        order_type=order_type,
         entry=round_price(entry),
+        entry_note=entry_note,
         stop=round_price(stop),
-        risk_per_share=round_price(risk_per_share),
         target=round_price(target),
+        stop_loss=round_price(stop),
+        take_profit=round_price(target),
+        risk_per_share=round_price(risk_per_share),
         target_r_multiple=target_r,
         reward_risk=round(reward_risk, 2),
+        profit_loss_ratio=f"1 : {round(reward_risk, 2)}",
         meets_min_rr=reward_risk >= min_rr,
+        potential_profit=potential_profit,
+        potential_loss=potential_loss,
+        risk_amount=potential_loss,
         shares=shares,
+        fractional=fractional,
         position_value=round(shares * entry, 2),
-        risk_amount=round(shares * risk_per_share, 2),
         account_equity=equity,
         risk_pct=pct,
         atr=round_price(atr_value),
-        fractional=fractional,
+        leverage=_leverage_for(asset_type, cfg),
         valid=True,
     )

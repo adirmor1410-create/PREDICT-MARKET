@@ -1,43 +1,96 @@
 import { fmtPrice, fmtShares } from '../format.js'
 
+const ORDER_LABEL = {
+  market: 'Market order',
+  limit: 'Limit order (pending)',
+  none: 'No entry',
+}
+
 export default function RiskCard({ risk, equity, riskPct, onEquityChange, onRiskPctChange }) {
+  const lev = risk.leverage || {}
   return (
     <section className="card">
-      <h2>Risk parameters</h2>
-      {risk.valid ? (
-        <div className="risk-grid">
-          <div className="risk-item">
-            <span className="k">Entry</span>
-            <span className="v">{fmtPrice(risk.entry)}</span>
-          </div>
-          <div className="risk-item">
-            <span className="k">Stop (ATR-based)</span>
-            <span className="v stop">{fmtPrice(risk.stop)}</span>
-          </div>
-          <div className="risk-item">
-            <span className="k">Target ({risk.target_r_multiple}R)</span>
-            <span className="v target">{fmtPrice(risk.target)}</span>
-          </div>
-          <div className="risk-item">
-            <span className="k">Reward : Risk</span>
-            <span className="v">
-              {risk.reward_risk.toFixed(2)} {risk.meets_min_rr ? '✓' : '(below minimum)'}
+      <h2>Trade plan</h2>
+
+      {/* Order type + entry (request #2) */}
+      <div className={`order-banner order-${risk.order_type}`}>
+        <div className="order-top">
+          <span className={`order-badge order-${risk.order_type}`}>
+            {ORDER_LABEL[risk.order_type] || risk.order_type}
+          </span>
+          {risk.order_type !== 'none' && (
+            <span className="order-entry">
+              Entry @ {fmtPrice(risk.entry)}
+              {risk.order_type === 'limit' ? ' (when triggered)' : ' (now)'}
             </span>
-          </div>
-          <div className="risk-item">
-            <span className="k">Position size</span>
-            <span className="v">
-              {fmtShares(risk.shares, risk.fractional)} (${risk.position_value.toLocaleString()})
-            </span>
-          </div>
-          <div className="risk-item">
-            <span className="k">$ at risk</span>
-            <span className="v">${risk.risk_amount.toLocaleString()}</span>
-          </div>
+          )}
         </div>
+        {risk.entry_note && <p className="order-note">{risk.entry_note}</p>}
+      </div>
+
+      {risk.valid ? (
+        <>
+          {/* TP / SL levels (request #1) */}
+          <div className="risk-grid">
+            <div className="risk-item">
+              <span className="k">Take Profit (TP)</span>
+              <span className="v target">{fmtPrice(risk.take_profit)}</span>
+              <span className="sub">+{fmtPrice(risk.take_profit - risk.entry).slice(1)} / unit</span>
+            </div>
+            <div className="risk-item">
+              <span className="k">Stop Loss (SL)</span>
+              <span className="v stop">{fmtPrice(risk.stop_loss)}</span>
+              <span className="sub">−{fmtPrice(risk.entry - risk.stop_loss).slice(1)} / unit</span>
+            </div>
+            <div className="risk-item">
+              <span className="k">Profit : Loss ratio</span>
+              <span className="v">{risk.profit_loss_ratio}</span>
+              <span className="sub">{risk.meets_min_rr ? '✓ meets minimum' : 'below minimum'}</span>
+            </div>
+            <div className="risk-item">
+              <span className="k">Position size</span>
+              <span className="v">{fmtShares(risk.shares, risk.fractional)}</span>
+              <span className="sub">${risk.position_value.toLocaleString()}</span>
+            </div>
+          </div>
+
+          {/* Money: profit vs loss (requests #3, #4) */}
+          <div className="pl-bars">
+            <div className="pl-row">
+              <span className="pl-label">If TP hits</span>
+              <div className="pl-track">
+                <div
+                  className="pl-fill profit"
+                  style={{ width: `${pctWidth(risk.potential_profit, risk)}%` }}
+                />
+              </div>
+              <span className="pl-amt profit">+${risk.potential_profit.toLocaleString()}</span>
+            </div>
+            <div className="pl-row">
+              <span className="pl-label">If SL hits</span>
+              <div className="pl-track">
+                <div
+                  className="pl-fill loss"
+                  style={{ width: `${pctWidth(risk.potential_loss, risk)}%` }}
+                />
+              </div>
+              <span className="pl-amt loss">−${risk.potential_loss.toLocaleString()}</span>
+            </div>
+          </div>
+        </>
       ) : (
         <p className="invalid-risk">{risk.reason}</p>
       )}
+
+      {/* Leverage (request #5) */}
+      <div className={`leverage-row ${lev.available ? 'lev-yes' : 'lev-no'}`}>
+        <span className="lev-tag">
+          {lev.available ? `⚡ Leverage available (up to ~${lev.typical_max}x)` : '⚡ Leverage: not available'}
+        </span>
+        {lev.available && <span className="lev-sized">sized here at {lev.sized_at}</span>}
+        {lev.note && <p className="lev-note">{lev.note}</p>}
+      </div>
+
       <div className="risk-inputs">
         <label>
           Account equity $
@@ -62,4 +115,10 @@ export default function RiskCard({ risk, equity, riskPct, onEquityChange, onRisk
       </div>
     </section>
   )
+}
+
+// Scale the loss bar relative to profit so the ratio is visible at a glance.
+function pctWidth(amount, risk) {
+  const max = Math.max(risk.potential_profit, risk.potential_loss, 1)
+  return Math.max(4, (amount / max) * 100)
 }

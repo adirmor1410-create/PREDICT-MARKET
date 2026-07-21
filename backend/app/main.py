@@ -20,9 +20,9 @@ from . import config as config_layer
 from .config import get_config, load_config
 from .data import DataUnavailableError, make_provider
 from .data.symbols import (
+    asset_type_of,
     describe_lists,
     get_list_symbols,
-    is_crypto,
     list_sectors,
     search_symbols,
 )
@@ -138,7 +138,7 @@ def analyze(
         result = analyze_ticker(
             ticker, _provider, get_config(),
             account_equity=equity, risk_pct=risk_pct, refresh=refresh,
-            fractional=is_crypto(ticker),
+            asset_type=asset_type_of(ticker),
         )
     except DataUnavailableError as e:
         raise HTTPException(status_code=502, detail=f"Market data unavailable: {e}")
@@ -174,7 +174,7 @@ def scan(req: ScanRequest):
         try:
             r = analyze_ticker(sym, _provider, cfg,
                                account_equity=req.equity, risk_pct=req.risk_pct,
-                               fractional=is_crypto(sym))
+                               asset_type=asset_type_of(sym))
             _history.record(r, source="scan")
             return {
                 "ticker": sym,
@@ -183,6 +183,8 @@ def scan(req: ScanRequest):
                 "price": r["math"]["trend"]["price"],
                 "breakout": r["math"]["breakout"]["daily"]["status"],
                 "rvol": r["math"]["rvol"],
+                "order_type": r["risk"]["order_type"],
+                "reward_risk": r["risk"]["reward_risk"],
                 "earnings_warning": r["earnings"]["warning"],
                 "as_of": r["as_of"],
             }

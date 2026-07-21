@@ -159,12 +159,12 @@ export default function PriceChart({ ticker, risk }) {
           }))
         if (markers.length) createSeriesMarkers(series, markers)
 
-        // Entry / Stop / Target levels from the risk plan.
+        // Entry / SL / TP levels from the trade plan.
         if (risk && risk.valid) {
           const levels = [
-            { price: risk.entry, color: '#58a6ff', title: 'entry' },
-            { price: risk.stop, color: '#ef4444', title: 'stop' },
-            { price: risk.target, color: '#22c55e', title: 'target' },
+            { price: risk.entry, color: '#58a6ff', title: `entry (${risk.order_type})` },
+            { price: risk.stop_loss ?? risk.stop, color: '#ef4444', title: 'SL' },
+            { price: risk.take_profit ?? risk.target, color: '#22c55e', title: 'TP' },
           ]
           for (const { price, color, title } of levels) {
             series.createPriceLine({
@@ -230,7 +230,7 @@ export default function PriceChart({ ticker, risk }) {
         <span>
           <i className="swatch" style={{ background: '#ef4444' }} /> breakdown ▼
         </span>
-        <span>dashed lines: entry / stop / target</span>
+        <span>dashed lines: entry / SL / TP</span>
       </div>
     </section>
   )

@@ -79,6 +79,43 @@ def _earnings_guard(ticker: str, provider: MarketDataProvider, cfg: dict) -> dic
     return info
 
 
+def _entry_plan(breakout_daily, daily_state, recommendation, cfg):
+    """Decide order type and entry price (Darvas order logic):
+
+    - Confirmed breakout (price already closed above the box top): MARKET —
+      enter now at the current price.
+    - Still inside the box (no breakout yet): LIMIT — a pending buy-stop just
+      above the box top; it only fills if the breakout actually triggers.
+    - Breakdown / broken trend / no box: NONE — no long entry.
+    """
+    buffer = float(cfg.get("entry_breakout_buffer", 0.002))
+    price = daily_state.price
+    box = breakout_daily.box
+    status = breakout_daily.status
+
+    if recommendation == "Sell" or status == "breakdown":
+        return "none", price, "No long entry: breakdown / bearish structure — stand aside."
+
+    if status == "breakout":
+        if breakout_daily.is_fresh:
+            return "market", price, (
+                "Breakout already confirmed and fresh — enter at market (current price)."
+            )
+        return "market", price, (
+            "Breakout confirmed but extended (price has run from the box top) — a market "
+            "entry here chases the move; consider waiting for a pullback to the box top."
+        )
+
+    if status == "inside_box" and box is not None:
+        entry = round_price(box.top * (1 + buffer))
+        return "limit", entry, (
+            f"No breakout yet — place a pending buy-stop (stop-limit) at {entry}, just above "
+            f"the box top ({round_price(box.top)}). It fills only if price breaks out."
+        )
+
+    return "none", price, "No completed box structure — no actionable entry."
+
+
 def analyze_ticker(
     ticker: str,
     provider: MarketDataProvider,
@@ -87,8 +124,12 @@ def analyze_ticker(
     risk_pct: float | None = None,
     refresh: bool = False,
     fractional: bool = False,
+    asset_type: str | None = None,
 ) -> dict[str, Any]:
     ticker = ticker.strip().upper()
+    if asset_type is None:
+        asset_type = "crypto" if fractional else "stock"
+    fractional = fractional or asset_type == "crypto"
 
     # --- Market data (weekly / daily / 4H); refresh bypasses the TTL cache ---
     daily_df = provider.fetch(ticker, "daily", force=refresh)
@@ -159,7 +200,7 @@ def analyze_ticker(
     # --- Recommendation ---
     recommendation = recommend(confidence.final_score, alignment, breakout_daily, daily_state, cfg)
 
-    # --- Step 8: risk plan (entry at current close, stop below box floor) ---
+    # --- Step 8: order plan + risk plan ---
     atr_series = indicators.atr(daily_df, int(cfg["atr_period"]))
     atr_value = float(atr_series.iloc[-1])
     ref_box = breakout_daily.box
@@ -167,14 +208,21 @@ def analyze_ticker(
         box_floor = ref_box.bottom
     else:
         box_floor = float(daily_df["low"].tail(int(cfg["box_candle_periods"])).min())
+
+    order_type, entry_price, entry_note = _entry_plan(
+        breakout_daily, daily_state, recommendation, cfg
+    )
     risk = build_risk_plan(
-        entry=daily_state.price,
+        entry=entry_price,
         box_floor=box_floor,
         atr_value=atr_value,
         cfg=cfg,
         account_equity=account_equity,
         risk_pct=risk_pct,
         fractional=fractional,
+        order_type=order_type,
+        entry_note=entry_note,
+        asset_type=asset_type,
     )
 
     # --- Step 9: explanation (reads results only; never influences the score) ---

@@ -10,6 +10,17 @@ target, position size) — computed by a deterministic Darvas-box decision engin
 
 ## Features
 
+- **Actionable trade plan** — for every setup the tool tells you:
+  - **Order type** — *market* if the breakout is already confirmed (enter now), or
+    *limit* if price is still inside the box (a pending buy-stop just above the box
+    top, with the exact trigger price); *none* on a breakdown.
+  - **Take-Profit (TP) and Stop-Loss (SL)** levels — where to place them, drawn on
+    the chart as labelled lines.
+  - **Profit : Loss ratio** (e.g. `1 : 2.0`) and the actual **dollar profit vs
+    dollar loss** for your sized position, shown as side-by-side bars.
+  - **Leverage** — whether it's typically available for the asset (≈2x for
+    marginable stocks, up to ~20x for crypto) and its effect. Sizing is always
+    unleveraged (1x); this is informational, not advice.
 - **Stocks & crypto** — search and analyze both. Crypto uses Yahoo `BTC-USD`-style
   symbols (40 top coins built in), an "All / Stocks / Crypto" search filter, a
   "Crypto" scan universe, and **fractional position sizing** (a $10k account can
@@ -166,12 +177,14 @@ before trusting live signals.
 python -m pytest backend/tests
 ```
 
-86 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
+94 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
 values), box lifecycle rules (wick-pierce rejection, breakout/breakdown,
 nesting, staleness), risk math, recommendation gating, the API end-to-end,
 bulk scanning, chart data, cache status, history logging, live config editing
-(including atomicity), the earnings guard, rate limiting, API-key auth, and
-crypto support (asset-type filters, fractional sizing, adaptive price precision).
+(including atomicity), the earnings guard, rate limiting, API-key auth, crypto
+support (asset-type filters, fractional sizing, adaptive price precision), and
+the trade plan (market/limit order selection, TP/SL levels, profit:loss ratio,
+dollar profit vs loss, leverage identification).
 
 ## Roadmap items intentionally deferred
 

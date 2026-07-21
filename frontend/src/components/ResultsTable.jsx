@@ -21,6 +21,8 @@ export default function ResultsTable({ rows, onAnalyze, onToggleWatch, watchVers
             <th>recommendation</th>
             <th>price</th>
             <th>breakout</th>
+            <th>order</th>
+            <th>P:L</th>
             <th>RVOL</th>
             <th></th>
           </tr>
@@ -46,6 +48,8 @@ export default function ResultsTable({ rows, onAnalyze, onToggleWatch, watchVers
               </td>
               <td className="num">{fmtPrice(r.price)}</td>
               <td>{r.breakout.replace('_', ' ')}</td>
+              <td>{r.order_type ?? '—'}</td>
+              <td className="num">{r.reward_risk ? `1:${r.reward_risk}` : '—'}</td>
               <td className="num">{r.rvol ?? '—'}</td>
               <td>
                 <button className="link" onClick={() => onToggleWatch(r.ticker)}>
