@@ -30,7 +30,8 @@ const GROUPS = [
   {
     title: 'Risk management',
     fields: [
-      ['atr_multiplier', 'ATR stop multiplier', false],
+      ['atr_multiplier', 'Stop buffer below box (ATRs)', false],
+      ['max_risk_atr', 'Max risk cap (ATRs from entry)', false],
       ['target_r_multiple', 'Target (R multiple)', false],
       ['risk_reward_min', 'Minimum R:R', false],
       ['account_equity', 'Default equity $', false],

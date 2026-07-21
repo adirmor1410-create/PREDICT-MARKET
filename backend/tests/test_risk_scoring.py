@@ -22,16 +22,31 @@ def neutral_context(adjustment=0.0):
     )
 
 
-def test_risk_plan_math():
-    # entry 100, box floor 95, ATR 2, multiplier 2 -> stop 91, risk/share 9
-    plan = build_risk_plan(100.0, 95.0, 2.0, CFG, account_equity=10000, risk_pct=1.0)
-    assert plan.stop == pytest.approx(91.0)
-    assert plan.risk_per_share == pytest.approx(9.0)
-    assert plan.target == pytest.approx(100 + 9 * CFG["target_r_multiple"])
-    # $100 risk budget / $9 per share = 11 shares
-    assert plan.shares == 11
-    assert plan.risk_amount == pytest.approx(99.0)
+def test_risk_plan_math_box_floor_stop():
+    # Tight box (floor close to entry): stop = box_floor - atr_multiplier*ATR.
+    # entry 100, box floor 99, ATR 1, atr_multiplier 1 -> box stop 98 (risk 2).
+    # Cap (entry - max_risk_atr*ATR = 100 - 3*1 = 97) is looser, so box stop wins.
+    plan = build_risk_plan(100.0, 99.0, 1.0, CFG, account_equity=10000, risk_pct=1.0)
+    assert plan.stop == pytest.approx(98.0)
+    assert plan.risk_per_share == pytest.approx(2.0)
+    assert "box floor" in plan.stop_basis
+    assert plan.target == pytest.approx(100 + 2 * CFG["target_r_multiple"])
+    # $100 risk budget / $2 per share = 50 shares
+    assert plan.shares == 50
+    assert plan.risk_amount == pytest.approx(100.0)
     assert plan.valid
+
+
+def test_risk_capped_for_wide_box():
+    # Tall box: box_floor 80 would give a huge stop; the cap tightens it.
+    # entry 100, ATR 2, max_risk_atr 3 -> cap stop = 100 - 3*2 = 94 (risk 6),
+    # far tighter than box stop (80 - 1*2 = 78, risk 22).
+    plan = build_risk_plan(100.0, 80.0, 2.0, CFG, account_equity=10000, risk_pct=1.0)
+    assert plan.stop == pytest.approx(94.0)
+    assert plan.risk_per_share == pytest.approx(6.0)
+    assert "cap" in plan.stop_basis.lower()
+    # risk is bounded by the cap, not the box height
+    assert (plan.entry - plan.stop) <= CFG["max_risk_atr"] * 2.0 + 1e-9
 
 
 def test_risk_plan_never_exceeds_buying_power():

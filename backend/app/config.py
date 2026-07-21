@@ -78,6 +78,7 @@ EDITABLE: dict[str, tuple[type, float, float]] = {
     "macd_signal": (int, 2, 100),
     "atr_period": (int, 2, 100),
     "atr_multiplier": (float, 0.1, 10),
+    "max_risk_atr": (float, 0.5, 20),
     "risk_reward_min": (float, 0.5, 20),
     "target_r_multiple": (float, 0.5, 20),
     "account_equity": (float, 1, 1e12),

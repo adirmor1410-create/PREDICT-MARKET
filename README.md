@@ -14,8 +14,11 @@ target, position size) — computed by a deterministic Darvas-box decision engin
   - **Order type** — *market* if the breakout is already confirmed (enter now), or
     *limit* if price is still inside the box (a pending buy-stop just above the box
     top, with the exact trigger price); *none* on a breakdown.
-  - **Take-Profit (TP) and Stop-Loss (SL)** levels — where to place them, drawn on
-    the chart as labelled lines.
+  - **Take-Profit (TP) and Stop-Loss (SL)** levels — where to place them (with the
+    distance in %), drawn on the chart as labelled lines. The stop sits below the
+    box floor (Darvas), but risk is **capped at `max_risk_atr` ATRs from entry** so
+    a tall/volatile box (common in crypto) can't produce an absurdly wide stop and
+    target — the card shows which basis was used.
   - **Profit : Loss ratio** (e.g. `1 : 2.0`) and the actual **dollar profit vs
     dollar loss** for your sized position, shown as side-by-side bars.
   - **Leverage** — whether it's typically available for the asset (≈2x for

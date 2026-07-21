@@ -28,6 +28,7 @@ class RiskPlan:
     stop_loss: float                # explicit alias of `stop`
     take_profit: float              # explicit alias of `target`
     risk_per_share: float
+    stop_basis: str                 # how the stop was placed (box floor vs risk cap)
     target_r_multiple: float
     # --- ratio & money ---
     reward_risk: float              # profit:loss ratio (e.g. 2.0 == 1:2)
@@ -74,7 +75,7 @@ def _invalid(order_type: str, entry: float, atr_value: float, cfg: dict,
     return RiskPlan(
         order_type=order_type, entry=round_price(entry), entry_note=entry_note,
         stop=0.0, target=0.0, stop_loss=0.0, take_profit=0.0, risk_per_share=0.0,
-        target_r_multiple=tr, reward_risk=0.0, profit_loss_ratio="n/a",
+        stop_basis="", target_r_multiple=tr, reward_risk=0.0, profit_loss_ratio="n/a",
         meets_min_rr=False, potential_profit=0.0, potential_loss=0.0, risk_amount=0.0,
         shares=0, fractional=fractional, position_value=0.0, account_equity=equity,
         risk_pct=pct, atr=round_price(atr_value),
@@ -100,6 +101,7 @@ def build_risk_plan(
     equity = float(account_equity if account_equity is not None else cfg["account_equity"])
     pct = float(risk_pct if risk_pct is not None else cfg["risk_pct"])
     atr_mult = float(cfg["atr_multiplier"])
+    max_risk_atr = float(cfg.get("max_risk_atr", 0) or 0)
     target_r = float(cfg["target_r_multiple"])
     min_rr = float(cfg["risk_reward_min"])
 
@@ -108,7 +110,17 @@ def build_risk_plan(
                         asset_type, reason=entry_note or "No long entry setup.",
                         entry_note=entry_note)
 
-    stop = box_floor - atr_mult * atr_value
+    # Stop below the box floor (Darvas), but never risk more than `max_risk_atr`
+    # ATRs from entry — a tall/volatile box would otherwise push the stop (and
+    # the 2R target) absurdly far. Whichever stop is TIGHTER (higher) wins.
+    box_stop = box_floor - atr_mult * atr_value
+    stop = box_stop
+    stop_basis = f"box floor − {atr_mult:g}×ATR"
+    if max_risk_atr > 0:
+        cap_stop = entry - max_risk_atr * atr_value
+        if cap_stop > box_stop:
+            stop = cap_stop
+            stop_basis = f"risk capped at {max_risk_atr:g}×ATR from entry (box wider than cap)"
     risk_per_share = entry - stop
 
     if risk_per_share <= 0 or entry <= 0 or atr_value <= 0:
@@ -135,6 +147,7 @@ def build_risk_plan(
         stop_loss=round_price(stop),
         take_profit=round_price(target),
         risk_per_share=round_price(risk_per_share),
+        stop_basis=stop_basis,
         target_r_multiple=target_r,
         reward_risk=round(reward_risk, 2),
         profit_loss_ratio=f"1 : {round(reward_risk, 2)}",

@@ -35,12 +35,18 @@ export default function RiskCard({ risk, equity, riskPct, onEquityChange, onRisk
             <div className="risk-item">
               <span className="k">Take Profit (TP)</span>
               <span className="v target">{fmtPrice(risk.take_profit)}</span>
-              <span className="sub">+{fmtPrice(risk.take_profit - risk.entry).slice(1)} / unit</span>
+              <span className="sub">
+                +{fmtPrice(risk.take_profit - risk.entry).slice(1)} / unit
+                {' '}(+{(((risk.take_profit - risk.entry) / risk.entry) * 100).toFixed(1)}%)
+              </span>
             </div>
             <div className="risk-item">
               <span className="k">Stop Loss (SL)</span>
               <span className="v stop">{fmtPrice(risk.stop_loss)}</span>
-              <span className="sub">−{fmtPrice(risk.entry - risk.stop_loss).slice(1)} / unit</span>
+              <span className="sub" title={risk.stop_basis}>
+                −{fmtPrice(risk.entry - risk.stop_loss).slice(1)} / unit
+                {' '}({(((risk.entry - risk.stop_loss) / risk.entry) * 100).toFixed(1)}%)
+              </span>
             </div>
             <div className="risk-item">
               <span className="k">Profit : Loss ratio</span>
@@ -77,6 +83,7 @@ export default function RiskCard({ risk, equity, riskPct, onEquityChange, onRisk
               <span className="pl-amt loss">−${risk.potential_loss.toLocaleString()}</span>
             </div>
           </div>
+          {risk.stop_basis && <p className="stop-basis">Stop placed: {risk.stop_basis}.</p>}
         </>
       ) : (
         <p className="invalid-risk">{risk.reason}</p>

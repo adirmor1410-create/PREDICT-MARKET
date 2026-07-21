@@ -15,19 +15,36 @@ CFG = load_config()
 # --- build_risk_plan directly --------------------------------------------
 
 def test_market_order_plan_money_and_ratio():
+    # Tight box so the box-floor stop is used: entry 100, floor 99, ATR 1,
+    # atr_multiplier 1 -> stop 98, risk 2, target 104.
     plan = build_risk_plan(
-        100.0, 95.0, 2.0, CFG, account_equity=10_000, risk_pct=1.0,
+        100.0, 99.0, 1.0, CFG, account_equity=10_000, risk_pct=1.0,
         order_type="market", entry_note="fresh breakout", asset_type="stock",
     )
     assert plan.order_type == "market"
-    assert plan.stop_loss == plan.stop == 91.0
-    assert plan.take_profit == plan.target == pytest.approx(100 + 9 * CFG["target_r_multiple"])
+    assert plan.stop_loss == plan.stop == 98.0
+    assert plan.take_profit == plan.target == pytest.approx(100 + 2 * CFG["target_r_multiple"])
     assert plan.reward_risk == pytest.approx(2.0)
     assert plan.profit_loss_ratio == "1 : 2.0"
-    # 11 shares * $9 risk = $99 loss; profit = 11 * $18 = $198 => 2:1
-    assert plan.potential_loss == pytest.approx(99.0)
-    assert plan.potential_profit == pytest.approx(198.0)
+    # 50 shares * $2 risk = $100 loss; profit = 50 * $4 = $200 => 2:1
+    assert plan.potential_loss == pytest.approx(100.0)
+    assert plan.potential_profit == pytest.approx(200.0)
     assert plan.potential_profit == pytest.approx(plan.potential_loss * plan.reward_risk)
+
+
+def test_tall_box_risk_is_capped():
+    """Regression: a tall box must not produce an absurdly wide stop/target.
+    Entering near a tall box top, the stop is capped at max_risk_atr from entry."""
+    entry = 102_000.0
+    plan = build_risk_plan(
+        entry, 92_000.0, 2_500.0, CFG, account_equity=10_000, risk_pct=1.0,
+        order_type="market", asset_type="crypto", fractional=True,
+    )
+    risk_pct = (entry - plan.stop) / entry * 100
+    assert risk_pct < 9.0                 # was ~15% before the cap
+    assert "cap" in plan.stop_basis.lower()
+    # target distance is just 2x the (now sane) risk
+    assert (plan.target - entry) / entry * 100 < 18.0
 
 
 def test_limit_order_uses_given_entry():

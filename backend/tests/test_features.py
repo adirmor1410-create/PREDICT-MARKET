@@ -201,7 +201,7 @@ def test_config_reset(client):
     client.put("/api/config", json={"atr_multiplier": 5.0})
     r = client.post("/api/config/reset")
     assert r.status_code == 200
-    assert r.json()["config"]["atr_multiplier"] == 2.0
+    assert r.json()["config"]["atr_multiplier"] == 1.0
 
 
 def test_config_int_field_rejects_float(client):

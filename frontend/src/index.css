@@ -403,6 +403,12 @@ header h1 {
   color: var(--red);
 }
 
+.stop-basis {
+  color: var(--muted);
+  font-size: 0.78rem;
+  margin-top: 8px;
+}
+
 /* --- leverage --- */
 .leverage-row {
   border: 1px dashed var(--border);
