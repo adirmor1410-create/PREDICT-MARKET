@@ -6,6 +6,7 @@ No network access needed. Same symbol always yields the same candles.
 """
 from __future__ import annotations
 
+import time
 import zlib
 
 import numpy as np
@@ -19,15 +20,31 @@ FREQ = {"daily": "B", "weekly": "W-FRI", "4h": "4h"}
 
 class SyntheticProvider(MarketDataProvider):
     def live_price(self, symbol: str):
-        """Deterministic 'live' price: last daily close nudged slightly, so the
-        demo shows a live/closed difference like the real feed does."""
+        """Simulated 'live' tick: last daily close nudged by a bounded
+        oscillation that moves over wall-clock time, so offline/demo mode
+        still shows a ticking chart instead of a frozen number.
+
+        Deterministic per (symbol, 5s window) — same window always yields the
+        same price (repeatable), but each new window ticks smoothly (a sine
+        wave, so it never drifts away and gets stuck at a clamp) plus a small
+        per-window jitter so it isn't perfectly periodic.
+        """
         df = self.fetch(symbol, "daily")
         if df.empty:
             return None
         last = float(df["close"].iloc[-1])
-        seed = zlib.crc32(("live" + symbol.upper()).encode()) & 0xFFFF
-        drift = (seed / 0xFFFF - 0.5) * 0.02  # +/-1%
-        return round(last * (1 + drift), 4)
+        seed = zlib.crc32(symbol.upper().encode()) & 0xFFFFFFFF
+
+        phase = np.random.default_rng(seed).uniform(0, 2 * np.pi)
+        period_windows = 24 + (seed % 37)      # each symbol oscillates on its own cycle
+        amplitude = 0.006 + (seed % 100) / 100 * 0.006   # 0.6%-1.2% swing
+
+        window = int(time.time() // 5)
+        smooth = amplitude * np.sin(2 * np.pi * window / period_windows + phase)
+        jitter_seed = (seed ^ (window * 2654435761)) & 0xFFFFFFFF
+        jitter = np.random.default_rng(jitter_seed).uniform(-1, 1) * 0.0015
+
+        return round(last * (1 + smooth + jitter), 6)
 
     def next_earnings(self, symbol: str):
         """Deterministic fake earnings date: some symbols report soon, some far

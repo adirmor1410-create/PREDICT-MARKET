@@ -117,6 +117,25 @@ def test_candles_bad_timeframe_rejected(client):
     assert client.get("/api/candles/AAPL", params={"timeframe": "1m"}).status_code == 422
 
 
+# --- Live price (chart real-time tick) -------------------------------------
+
+def test_live_price_endpoint(client):
+    r = client.get("/api/live/AAPL")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ticker"] == "AAPL"
+    assert body["price"] > 0
+    assert "ts" in body
+
+
+def test_live_price_differs_from_closed_candle_is_allowed(client):
+    # Both must be present and independently sane; they are NOT required to match.
+    analysis = client.get("/api/analyze/AAPL").json()
+    live = client.get("/api/live/AAPL").json()
+    assert analysis["meta"]["closed_price"] > 0
+    assert live["price"] > 0
+
+
 # --- Cache status & refresh -----------------------------------------------
 
 def test_cache_status_after_analyze(client):

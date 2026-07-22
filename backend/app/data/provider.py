@@ -55,6 +55,7 @@ class CachedProvider(MarketDataProvider):
         self.inner = inner
         data_cfg = cfg["data"]
         self.ttls = {tf: float(v) for tf, v in data_cfg["ttl_seconds"].items()}
+        self.live_ttl = float(data_cfg.get("live_price_ttl_seconds", 5.0))
         self.db_path = Path(db_path or data_cfg.get("cache_db", "data_cache.sqlite"))
         self._mem: dict[tuple[str, str], tuple[float, pd.DataFrame]] = {}
         self._earnings: dict[str, tuple[float, dt.date | None]] = {}
@@ -148,13 +149,17 @@ class CachedProvider(MarketDataProvider):
             self._earnings[sym] = (now, date)
         return date
 
-    def live_price(self, symbol: str, ttl: float = 30.0) -> float | None:
-        """Live price with a short in-memory TTL (best-effort)."""
+    def live_price(self, symbol: str, ttl: float | None = None) -> float | None:
+        """Live price with a short in-memory TTL (best-effort).
+
+        Default TTL is data.live_price_ttl_seconds (5s), matched to the
+        frontend chart's poll interval so the chart actually ticks."""
         sym = symbol.upper()
         now = time.time()
+        effective_ttl = self.live_ttl if ttl is None else ttl
         with self._lock:
             hit = self._live.get(sym)
-        if hit and now - hit[0] < ttl:
+        if hit and now - hit[0] < effective_ttl:
             return hit[1]
         try:
             with self._fetch_sem:

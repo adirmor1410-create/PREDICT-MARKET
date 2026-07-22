@@ -6,6 +6,7 @@ import {
   LineStyle,
 } from 'lightweight-charts'
 import { api } from '../api.js'
+import { fmtPrice } from '../format.js'
 
 // --- Custom series primitive: draws Darvas boxes as shaded rectangles -----
 
@@ -100,19 +101,27 @@ const BOX_COLORS = {
   weekly: { fill: 'rgba(88, 166, 255, 0.12)', stroke: 'rgba(88, 166, 255, 0.75)' },
 }
 
+// Width of the "still forming" bar being animated live, in seconds.
+const BAR_SECONDS = { daily: 86400, '4h': 14400, weekly: 604800 }
+const LIVE_POLL_MS = 5000
+
 export default function PriceChart({ ticker, risk }) {
   const containerRef = useRef(null)
   const [timeframe, setTimeframe] = useState('daily')
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [liveTick, setLiveTick] = useState(null) // {price, decimals, dir}
 
   useEffect(() => {
     if (!ticker || !containerRef.current) return undefined
     let disposed = false
     let chart = null
+    let series = null
     let observer = null
+    let pollId = null
     setError(null)
     setLoading(true)
+    setLiveTick(null)
 
     api(`/api/candles/${encodeURIComponent(ticker)}?timeframe=${timeframe}`)
       .then((body) => {
@@ -132,7 +141,7 @@ export default function PriceChart({ ticker, risk }) {
         })
         // Adaptive price precision so low-priced crypto doesn't collapse to 0.00.
         const decimals = body.price_decimals ?? 2
-        const series = chart.addSeries(CandlestickSeries, {
+        series = chart.addSeries(CandlestickSeries, {
           upColor: '#22c55e',
           downColor: '#ef4444',
           borderUpColor: '#22c55e',
@@ -186,6 +195,58 @@ export default function PriceChart({ ticker, risk }) {
         })
         observer.observe(el)
         setLoading(false)
+
+        // --- Live updates: poll the current price and animate the still-
+        // forming bar on the right edge of the chart, like a live ticker. ---
+        const lastBar = body.candles.at(-1)
+        const barSeconds = BAR_SECONDS[timeframe] || 86400
+        let liveBar = null // the synthetic in-progress bar
+        let lastPrice = lastBar ? lastBar.close : null
+        const livePriceLine = series.createPriceLine({
+          price: lastPrice ?? 0,
+          color: '#f5a623',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: 'live',
+        })
+
+        const poll = async () => {
+          if (disposed) return
+          try {
+            const tick = await api(`/api/live/${encodeURIComponent(ticker)}`)
+            if (disposed || !series) return
+            const price = tick.price
+            const dir = lastPrice != null ? (price >= lastPrice ? 'up' : 'down') : null
+            lastPrice = price
+            setLiveTick({ price, decimals, dir })
+            livePriceLine.applyOptions({ price })
+
+            if (lastBar) {
+              if (!liveBar) {
+                liveBar = {
+                  time: lastBar.time + barSeconds,
+                  open: lastBar.close,
+                  high: price,
+                  low: price,
+                  close: price,
+                }
+              } else {
+                liveBar = {
+                  ...liveBar,
+                  high: Math.max(liveBar.high, price),
+                  low: Math.min(liveBar.low, price),
+                  close: price,
+                }
+              }
+              series.update(liveBar)
+            }
+          } catch {
+            // Live price is best-effort (e.g. offline demo data) — never break the chart.
+          }
+        }
+        poll()
+        pollId = setInterval(poll, LIVE_POLL_MS)
       })
       .catch((e) => {
         if (!disposed) {
@@ -196,6 +257,7 @@ export default function PriceChart({ ticker, risk }) {
 
     return () => {
       disposed = true
+      if (pollId) clearInterval(pollId)
       if (observer) observer.disconnect()
       if (chart) chart.remove()
     }
@@ -205,16 +267,24 @@ export default function PriceChart({ ticker, risk }) {
     <section className="card">
       <div className="chart-header">
         <h2>Price chart · Darvas boxes</h2>
-        <div className="tf-toggle" role="tablist" aria-label="Chart timeframe">
-          {['daily', '4h'].map((tf) => (
-            <button
-              key={tf}
-              className={tf === timeframe ? 'active' : ''}
-              onClick={() => setTimeframe(tf)}
-            >
-              {tf.toUpperCase()}
-            </button>
-          ))}
+        <div className="chart-header-right">
+          {liveTick && (
+            <span className={`live-badge ${liveTick.dir || ''}`}>
+              <i className="live-dot" />
+              LIVE {fmtPrice(liveTick.price)}
+            </span>
+          )}
+          <div className="tf-toggle" role="tablist" aria-label="Chart timeframe">
+            {['daily', '4h'].map((tf) => (
+              <button
+                key={tf}
+                className={tf === timeframe ? 'active' : ''}
+                onClick={() => setTimeframe(tf)}
+              >
+                {tf.toUpperCase()}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
       {loading && <div className="status">Loading chart…</div>}
@@ -230,7 +300,7 @@ export default function PriceChart({ ticker, risk }) {
         <span>
           <i className="swatch" style={{ background: '#ef4444' }} /> breakdown ▼
         </span>
-        <span>dashed lines: entry / SL / TP</span>
+        <span>dashed lines: entry / SL / TP · dotted: live price</span>
       </div>
     </section>
   )

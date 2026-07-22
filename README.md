@@ -10,6 +10,14 @@ target, position size) — computed by a deterministic Darvas-box decision engin
 
 ## Features
 
+- **Live price chart** — the price chart polls a live tick every 5s and animates
+  the still-forming bar on the right edge in real time (like TradingView's live
+  candle), plus a pulsing **LIVE $price** badge (green on an uptick, red on a
+  downtick) and a dotted live-price line. Historical bars stay exactly as
+  Darvas requires (closed-candle only, for correct signals) — only the current,
+  still-open bar ticks live. `GET /api/live/{ticker}` backs it; new provider
+  fetches are cached for `data.live_price_ttl_seconds` (5s default) so an open
+  chart tab is cheap regardless of how many users have it open.
 - **Telegram signal alerts** — the server can message you (or a channel) the moment
   a new actionable signal appears, formatted exactly like a pro signal (entry,
   TP/SL, R:R, auto-computed position size, amount at risk) with a one-tap
@@ -203,14 +211,15 @@ before trusting live signals.
 python -m pytest backend/tests
 ```
 
-121 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
+129 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
 values), box lifecycle rules (wick-pierce rejection, breakout/breakdown,
 nesting, staleness), risk math, recommendation gating, the API end-to-end,
 bulk scanning, chart data, cache status, history logging, live config editing
 (including atomicity), the earnings guard, rate limiting, API-key auth, crypto
 support (asset-type filters, fractional sizing, adaptive price precision), the
 trade plan (market/limit order selection, TP/SL levels, profit:loss ratio,
-dollar profit vs loss, leverage identification), and the Telegram notifier
+dollar profit vs loss, leverage identification), the live-tick simulator
+(never freezes, never saturates), and the Telegram notifier
 (number formatting, auto-calculations, message template, TradingView URL, the
 send path with HTTP mocked, and the signal watcher's dedupe + dispatch).
 

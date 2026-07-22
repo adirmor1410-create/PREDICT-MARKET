@@ -681,6 +681,58 @@ button.link.danger {
   margin-bottom: 0;
 }
 
+.chart-header-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.live-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #10151c;
+  border: 1px solid var(--border);
+}
+
+.live-badge.up {
+  color: var(--green);
+  border-color: var(--green);
+}
+
+.live-badge.down {
+  color: var(--red);
+  border-color: var(--red);
+}
+
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f5a623;
+  animation: live-pulse 1.4s ease-in-out infinite;
+}
+
+.live-badge.up .live-dot {
+  background: var(--green);
+}
+
+.live-badge.down .live-dot {
+  background: var(--red);
+}
+
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.7); }
+}
+
 .tf-toggle {
   display: flex;
   gap: 6px;

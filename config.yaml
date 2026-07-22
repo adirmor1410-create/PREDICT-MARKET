@@ -104,6 +104,7 @@ data:
     4h: 300                   # 4H bars refresh every 5 minutes
     daily: 3600
     weekly: 21600
+  live_price_ttl_seconds: 5   # live-tick cache TTL; matched to the chart's poll interval
   history:
     daily_period: 2y          # >= 200 daily bars for EMA200
     weekly_period: 5y

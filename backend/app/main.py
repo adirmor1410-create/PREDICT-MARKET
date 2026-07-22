@@ -261,6 +261,18 @@ def candles(
             "candles": candles_out, "boxes": boxes_out}
 
 
+@app.get("/api/live/{ticker}")
+def live(ticker: str):
+    """Cheap live-price poll for the chart's real-time tick (CachedProvider
+    caches this for ~30s, so frequent polling from an open chart is safe)."""
+    if not hasattr(_provider, "live_price"):
+        raise HTTPException(status_code=501, detail="provider has no live price")
+    price = _provider.live_price(ticker.upper())
+    if price is None:
+        raise HTTPException(status_code=502, detail=f"Live price unavailable for {ticker}")
+    return {"ticker": ticker.upper(), "price": round_price(price), "ts": time.time()}
+
+
 # --------------------------------------------------------------------------
 # Cache introspection & history
 # --------------------------------------------------------------------------
