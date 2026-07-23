@@ -31,7 +31,7 @@ from .engine.analyzer import analyze_ticker
 from .engine.boxes import detect_boxes
 from .engine.util import price_decimals, round_price
 from .history import HistoryStore
-from .notify import SignalWatcher, TelegramError, TelegramNotifier, signal_params
+from .notify import SignalWatcher, TelegramError, TelegramNotifier
 from .notify.signals import SentStore
 
 @asynccontextmanager
@@ -313,7 +313,7 @@ def notify_status():
         "configured": _notifier.configured,
         "watch": cfg.get("watch", []),
         "poll_seconds": cfg.get("poll_seconds", 300),
-        "min_recommendation": cfg.get("min_recommendation", "Buy"),
+        "alert_on": cfg.get("alert_on", ["breakout", "breakdown"]),
         "running": bool(_watcher and _watcher._thread and _watcher._thread.is_alive()),
     }
 
@@ -324,12 +324,19 @@ def notify_test():
     if not _notifier.configured:
         raise HTTPException(status_code=400,
                             detail="Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID first.")
+    sample = {
+        "symbol": "BTC-USD", "action": "BUY", "current_price": 118250,
+        "entry_low": 118200, "entry_high": 118350,
+        "take_profit": 119500, "stop_loss": 117600,
+        "confidence": 87, "timeframe": "1D",
+        "reasons": [
+            "Closed above the 20-day Darvas box top",
+            "RVOL 1.8× — volume confirms",
+            "Uptrend intact: price > EMA50 > EMA200",
+        ],
+    }
     try:
-        res = _notifier.send_signal(
-            symbol="BTC-USD", entry_price=65230.03, stop_price=61200.00,
-            target_price=73290.06, account_equity=10000, risk_percent=1.0,
-            asset_type="crypto",
-        )
+        res = _notifier.send_signal(sample, asset_type="crypto")
     except TelegramError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if not res.get("ok"):
@@ -339,7 +346,7 @@ def notify_test():
 
 @app.post("/api/notify/signal/{ticker}")
 def notify_signal(ticker: str):
-    """Analyze one ticker and, if it's an actionable signal, send it to Telegram."""
+    """Analyze one ticker and, if there's a fresh breakout/breakdown, send it."""
     if not _notifier.configured:
         raise HTTPException(status_code=400,
                             detail="Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID first.")
@@ -348,16 +355,17 @@ def notify_signal(ticker: str):
                                 asset_type=asset_type_of(ticker))
     except (DataUnavailableError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e))
-    if not result["risk"]["valid"]:
+    sig = result.get("signal")
+    if not sig:
         return {"ok": False, "sent": False,
-                "reason": f"No actionable entry ({result['recommendation']})."}
+                "reason": f"No breakout/breakdown right now ({result['recommendation']})."}
     try:
-        res = _notifier.send_signal(**signal_params(result))
+        res = _notifier.send_signal(sig, asset_type=asset_type_of(ticker))
     except TelegramError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if not res.get("ok"):
         raise HTTPException(status_code=502, detail=res.get("error"))
-    return {"ok": True, "sent": True, "recommendation": result["recommendation"],
+    return {"ok": True, "sent": True, "action": sig["action"], "event": sig["event"],
             "message_id": res.get("message_id")}
 
 
@@ -372,7 +380,7 @@ def _start_signal_watcher():
             notifier=_notifier,
             analyze_fn=_analyze_for_alert,
             symbols=[s.upper() for s in watch],
-            min_recommendation=cfg.get("min_recommendation", "Buy"),
+            alert_on=cfg.get("alert_on", ["breakout", "breakdown"]),
             poll_seconds=float(cfg.get("poll_seconds", 300)),
             sent_store=SentStore(os.environ.get("SIGNALS_DB") or "signals.sqlite"),
         )

@@ -18,10 +18,31 @@ target, position size) — computed by a deterministic Darvas-box decision engin
   still-open bar ticks live. `GET /api/live/{ticker}` backs it; new provider
   fetches are cached for `data.live_price_ttl_seconds` (5s default) so an open
   chart tab is cheap regardless of how many users have it open.
-- **Telegram signal alerts** — the server can message you (or a channel) the moment
-  a new actionable signal appears, formatted exactly like a pro signal (entry,
-  TP/SL, R:R, auto-computed position size, amount at risk) with a one-tap
-  **Open Chart on TradingView** button. Set two env vars and a watch list:
+- **Telegram breakout/breakdown alerts** — the server messages you (or a channel)
+  on **every new breakout (BUY) and breakdown (SELL)**, telling you exactly what to
+  do, in a clean signal format with a one-tap **Open Chart on TradingView** button:
+  ```
+  🚨 SIGNAL
+
+  🪙 Asset: BTCUSDT
+  📈 Action: BUY
+  💰 Current Price: $118,250
+
+  🎯 Entry: $118,200 - $118,350
+  ✅ Take Profit: $119,500
+  🛑 Stop Loss: $117,600
+
+  📊 Confidence: 87%
+  ⏱ Timeframe: 1D
+
+  📝 Reason:
+  • Closed above the 20-day Darvas box top
+  • RVOL 1.8× — volume confirms
+  • Uptrend intact: price > EMA50 > EMA200
+
+  🕒 22/07/2026 19:35 UTC
+  ```
+  Set two env vars and a watch list:
   ```bash
   export TELEGRAM_BOT_TOKEN=123456:ABC...   # from @BotFather
   export TELEGRAM_CHAT_ID=-1001234567890    # your chat/channel id
@@ -29,14 +50,15 @@ target, position size) — computed by a deterministic Darvas-box decision engin
   ```yaml
   # config.yaml
   signals:
-    watch: [BTC-USD, ETH-USD, AAPL]   # server-side symbols to auto-alert on
+    watch: [BTC-USD, ETH-USD, AAPL]         # server-side symbols to auto-alert on
     poll_seconds: 300
-    min_recommendation: Buy           # Buy | Strong Buy
+    alert_on: [breakout, breakdown]         # which events to alert on
   ```
-  The watcher de-duplicates by (symbol, closed candle, recommendation) so you're
-  alerted once per setup. Endpoints: `POST /api/notify/test` (send a sample to
-  verify your bot), `POST /api/notify/signal/{ticker}` (send one now — also wired
-  to a **📤 Send to Telegram** button on the trade plan), `GET /api/notify/status`.
+  The watcher de-duplicates by the breakout candle (symbol + BUY/SELL + candle date)
+  so each event alerts once. Endpoints: `POST /api/notify/test` (send a sample to
+  verify your bot), `POST /api/notify/signal/{ticker}` (send the current signal now —
+  also wired to a **📤 Send to Telegram** button on the trade plan),
+  `GET /api/notify/status`.
 - **Live vs closed price** — signals are computed on the last **closed** daily
   candle (intrabar prices create false breakouts), so the scanner price lags the
   live tick and differs from TradingView (which uses an exchange feed). The header
@@ -211,7 +233,7 @@ before trusting live signals.
 python -m pytest backend/tests
 ```
 
-129 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
+127 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
 values), box lifecycle rules (wick-pierce rejection, breakout/breakdown,
 nesting, staleness), risk math, recommendation gating, the API end-to-end,
 bulk scanning, chart data, cache status, history logging, live config editing
@@ -219,9 +241,10 @@ bulk scanning, chart data, cache status, history logging, live config editing
 support (asset-type filters, fractional sizing, adaptive price precision), the
 trade plan (market/limit order selection, TP/SL levels, profit:loss ratio,
 dollar profit vs loss, leverage identification), the live-tick simulator
-(never freezes, never saturates), and the Telegram notifier
-(number formatting, auto-calculations, message template, TradingView URL, the
-send path with HTTP mocked, and the signal watcher's dedupe + dispatch).
+(never freezes, never saturates), the directional signal builder (breakout→BUY /
+breakdown→SELL with correct level ordering, confidence and reasons), and the
+Telegram notifier (message template, TradingView URL, the send path with HTTP
+mocked, and the watcher's breakout/breakdown dedupe + dispatch).
 
 ## Roadmap items intentionally deferred
 

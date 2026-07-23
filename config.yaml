@@ -83,11 +83,15 @@ server:
 # Bot token & chat id come from the environment (never commit secrets):
 #   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 # When both are set AND signals.watch is non-empty, the server polls those
-# symbols and sends a Telegram alert on each new actionable signal.
+# symbols and sends a Telegram alert on each new breakout (BUY) / breakdown (SELL).
 signals:
   watch: []                   # e.g. [BTC-USD, ETH-USD, AAPL] — server-side alert list
   poll_seconds: 300           # how often to re-scan the watch list
-  min_recommendation: Buy     # Buy | Strong Buy — minimum to alert on
+  alert_on: [breakout, breakdown]   # which events to alert on
+
+# --- Signal presentation ---
+signal_timeframe: "1D"        # timeframe label shown in the Telegram message
+signal_entry_zone_atr: 0.05   # half-width of the entry band around price, in ATRs
 
 # --- Recommendation bands ---
 recommendation:

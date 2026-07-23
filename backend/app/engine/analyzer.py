@@ -26,6 +26,7 @@ from .scoring import (
     rsi_score,
     rvol_score,
 )
+from .signal import build_event_signal
 from .trend import daily_trend, weekly_trend
 from .util import round_price
 
@@ -252,6 +253,29 @@ def analyze_ticker(
     if hasattr(provider, "status"):
         meta["cache"] = provider.status(ticker)
 
+    # --- Directional signal on a fresh breakout (BUY) / breakdown (SELL) ---
+    event_date = None
+    if ref_box is not None and ref_box.end_index is not None:
+        event_date = str(daily_df.index[ref_box.end_index].date())
+    current_price = meta["live_price"] if meta["live_price"] is not None else daily_state.price
+    signal = build_event_signal(
+        ticker=ticker,
+        breakout_daily=breakout_daily,
+        daily=daily_state,
+        weekly=weekly_state,
+        alignment=alignment,
+        rvol_value=rvol_value,
+        rsi_value=rsi_value,
+        macd_line=float(macd_line.iloc[-1]),
+        signal_line=float(signal_line.iloc[-1]),
+        atr_value=atr_value,
+        bull_confidence=confidence.final_score,
+        current_price=current_price,
+        event_date=event_date,
+        lookback=lookback,
+        cfg=cfg,
+    )
+
     return {
         "ticker": ticker,
         "as_of": str(daily_df.index[-1].date()),
@@ -260,6 +284,7 @@ def analyze_ticker(
         "explanation": explanation,
         "earnings": earnings,
         "meta": meta,
+        "signal": signal,
         "risk": asdict(risk),
         "math": {
             "sub_scores": confidence.sub_scores,

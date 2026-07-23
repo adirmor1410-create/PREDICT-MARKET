@@ -116,7 +116,7 @@ export default function RiskCard({ risk, ticker, equity, riskPct, onEquityChange
         {lev.note && <p className="lev-note">{lev.note}</p>}
       </div>
 
-      {risk.valid && (
+      {ticker && (
         <div className="telegram-send">
           <button className="primary" onClick={sendTelegram} disabled={sending}>
             {sending ? 'Sending…' : '📤 Send to Telegram'}
