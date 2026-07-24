@@ -1,4 +1,5 @@
-"""Notification layer: Telegram trading-signal delivery + signal watcher."""
+"""Notification layer: Telegram delivery, user registry, and the signal watcher."""
+from .bot import TelegramBot, handle_command
 from .signals import SentStore, SignalWatcher, event_signal, is_alertable
 from .telegram import (
     TelegramError,
@@ -6,6 +7,7 @@ from .telegram import (
     build_signal_message,
     tradingview_url,
 )
+from .users import DEFAULT_PREFS, UserStore, wants
 
 __all__ = [
     "TelegramNotifier",
@@ -16,4 +18,9 @@ __all__ = [
     "SentStore",
     "is_alertable",
     "event_signal",
+    "TelegramBot",
+    "handle_command",
+    "UserStore",
+    "DEFAULT_PREFS",
+    "wants",
 ]

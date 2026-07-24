@@ -73,6 +73,23 @@ def test_sell_action_uses_down_arrow():
     assert "📉 <b>Action:</b> SELL" in text
 
 
+def test_message_renders_quality_breakdown():
+    sig = _sig(quality=[
+        {"factor": "mtf_alignment", "label": "Trend", "points": 26.0},
+        {"factor": "earnings", "label": "Earnings Risk", "points": -15.0},
+    ])
+    text, _ = build_signal_message(sig, asset_type="crypto")
+    assert "🧩 <b>Score Breakdown:</b>" in text
+    assert "• Trend: +26" in text
+    assert "• Earnings Risk: −15" in text  # negative uses a minus sign
+
+
+def test_message_without_quality_is_still_valid():
+    text, _ = build_signal_message(_sig(), asset_type="crypto")
+    assert "🧩" not in text  # no breakdown block when none supplied
+    assert "📝 <b>Reason:</b>" in text
+
+
 def test_fixed_timestamp_passthrough():
     text, _ = build_signal_message(_sig(timestamp="22/07/2026 19:35"), asset_type="crypto")
     assert "🕒 22/07/2026 19:35 UTC" in text

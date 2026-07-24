@@ -51,9 +51,10 @@ def _bear_reasons(lookback, daily, weekly, rvol_value, macd_line, signal_line) -
     return reasons[:5]
 
 
-def _bearish_confidence(box, daily, weekly, rvol_value, macd_line, signal_line, cfg) -> float:
+def _bearish_confidence(box, daily, weekly, rvol_value, macd_line, signal_line, cfg):
     """A genuine bearish-conviction score for a breakdown (mirror of the bullish
-    scoring), 0-100."""
+    scoring), 0-100, plus a signed point breakdown (Breakdown +X, Volume +X, ...)
+    so the SELL signal can explain itself the same way a BUY does."""
     height = max(box.top - box.bottom, 1e-9)
     decisiveness = clamp((box.bottom - daily.price) / height * 200.0)
     rvol_s = rvol_score(rvol_value, float(cfg["rvol_threshold"]))
@@ -69,10 +70,19 @@ def _bearish_confidence(box, daily, weekly, rvol_value, macd_line, signal_line, 
         macd_s = 50.0
     else:
         macd_s = 0.0
-    score = 0.35 * decisiveness + 0.25 * rvol_s + 0.25 * trend + 0.15 * macd_s
+    parts = [
+        ("Breakdown", 0.35 * decisiveness),
+        ("Volume", 0.25 * rvol_s),
+        ("Trend", 0.25 * trend),
+        ("MACD", 0.15 * macd_s),
+    ]
+    score = sum(p for _, p in parts)
+    breakdown = [{"factor": lbl.lower(), "label": lbl, "points": round(p, 1)}
+                 for lbl, p in parts]
     if weekly.up:
         score -= 15.0  # a still-rising weekly reduces bearish conviction
-    return clamp(score)
+        breakdown.append({"factor": "weekly", "label": "Weekly Uptrend", "points": -15.0})
+    return clamp(score), breakdown
 
 
 def build_event_signal(
@@ -92,6 +102,7 @@ def build_event_signal(
     event_date: str | None,
     lookback: int,
     cfg: dict,
+    bull_quality: list[dict] | None = None,
 ) -> dict[str, Any] | None:
     """Return a directional signal dict for a fresh breakout/breakdown, else None."""
     status = breakout_daily.status
@@ -118,6 +129,7 @@ def build_event_signal(
         risk = entry_ref - stop
         take_profit = entry_ref + risk * target_r
         confidence = bull_confidence
+        quality = list(bull_quality or [])
         reasons = _bull_reasons(lookback, daily, alignment, rvol_value, rsi_value,
                                 macd_line, signal_line, float(cfg["rvol_threshold"]))
     else:  # breakdown
@@ -126,12 +138,16 @@ def build_event_signal(
         stop = box_stop if max_risk_atr <= 0 else min(box_stop, entry_ref + max_risk_atr * atr)
         risk = stop - entry_ref
         take_profit = entry_ref - risk * target_r
-        confidence = _bearish_confidence(box, daily, weekly, rvol_value,
-                                         macd_line, signal_line, cfg)
+        confidence, quality = _bearish_confidence(box, daily, weekly, rvol_value,
+                                                  macd_line, signal_line, cfg)
         reasons = _bear_reasons(lookback, daily, weekly, rvol_value, macd_line, signal_line)
 
     band = min(half_band, abs(risk) * 0.25)   # never overlap the stop
     lo, hi = entry_ref - band, entry_ref + band
+    timeframe = str(cfg.get("signal_timeframe", "1D"))
+    # Uniquely identify the breakout event by symbol + direction + timeframe +
+    # candle timestamp (spec #3). The same breakout candle alerts once; a NEW
+    # breakout candle (new date) is always a new event.
     return {
         "event": status,
         "action": action,
@@ -142,8 +158,9 @@ def build_event_signal(
         "take_profit": round_price(max(take_profit, 0.0)),
         "stop_loss": round_price(stop),
         "confidence": round(float(confidence)),
-        "timeframe": str(cfg.get("signal_timeframe", "1D")),
+        "timeframe": timeframe,
         "reasons": reasons,
+        "quality": quality,
         "is_fresh": bool(breakout_daily.is_fresh),
-        "dedupe_key": f"{ticker}:{action}:{event_date or 'na'}",
+        "dedupe_key": f"{ticker}:{action}:{timeframe}:{event_date or 'na'}",
     }

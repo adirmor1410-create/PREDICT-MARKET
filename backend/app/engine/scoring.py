@@ -8,6 +8,7 @@ Scoring is fully deterministic — same inputs, same score.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from .boxes import BreakoutSignal
 from .context import MarketContext
@@ -100,6 +101,43 @@ class ConfidenceBreakdown:
     weighted_total: float          # before market context adjustment
     context_adjustment: float
     final_score: float             # 0-100
+
+
+# Friendly labels for the confidence sub-scores, shown in the "why" breakdown.
+FACTOR_LABELS = {
+    "mtf_alignment": "Trend",
+    "rvol": "Volume",
+    "breakout_speed": "Breakout",
+    "rsi": "Momentum",
+    "macd": "MACD",
+}
+
+
+def quality_breakdown(
+    confidence: ConfidenceBreakdown, earnings_penalty: float = 0.0
+) -> list[dict[str, Any]]:
+    """Turn the weighted confidence into a signed, human-readable point breakdown:
+
+        [{"factor": "mtf_alignment", "label": "Trend", "points": +26.0}, ...]
+
+    so a user can see *why* a signal scored what it did (Trend +26, Volume +18,
+    Breakout +20, Market Context +3, Earnings Risk -15). Each factor's points are
+    its 0-100 sub-score times its weight; market context and the earnings guard
+    are applied as flat adjustments, exactly as `final_score` is computed.
+    """
+    items: list[dict[str, Any]] = []
+    for key, weight in confidence.weights.items():
+        pts = confidence.sub_scores.get(key, 0.0) * weight
+        items.append({"factor": key, "label": FACTOR_LABELS.get(key, key),
+                      "points": round(pts, 1)})
+    items.sort(key=lambda d: d["points"], reverse=True)
+    if confidence.context_adjustment:
+        items.append({"factor": "market_context", "label": "Market Context",
+                      "points": round(confidence.context_adjustment, 1)})
+    if earnings_penalty:
+        items.append({"factor": "earnings", "label": "Earnings Risk",
+                      "points": -round(abs(earnings_penalty), 1)})
+    return items
 
 
 def confidence_score(

@@ -22,6 +22,7 @@ from .scoring import (
     breakout_speed_score,
     confidence_score,
     macd_score,
+    quality_breakdown,
     recommend,
     rsi_score,
     rvol_score,
@@ -258,6 +259,7 @@ def analyze_ticker(
     if ref_box is not None and ref_box.end_index is not None:
         event_date = str(daily_df.index[ref_box.end_index].date())
     current_price = meta["live_price"] if meta["live_price"] is not None else daily_state.price
+    bull_quality = quality_breakdown(confidence, earnings["penalty"])
     signal = build_event_signal(
         ticker=ticker,
         breakout_daily=breakout_daily,
@@ -274,6 +276,7 @@ def analyze_ticker(
         event_date=event_date,
         lookback=lookback,
         cfg=cfg,
+        bull_quality=bull_quality,
     )
 
     return {
@@ -289,6 +292,7 @@ def analyze_ticker(
         "math": {
             "sub_scores": confidence.sub_scores,
             "weights": confidence.weights,
+            "quality_breakdown": bull_quality,
             "weighted_total": confidence.weighted_total,
             "context_adjustment": confidence.context_adjustment,
             "earnings_penalty": earnings["penalty"],

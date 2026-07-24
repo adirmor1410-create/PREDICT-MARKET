@@ -118,3 +118,45 @@ def test_dedupe_key_stable_across_calls():
     a = analyze_ticker("BTC-USD", BreakoutProvider(), CFG, asset_type="crypto")["signal"]
     b = analyze_ticker("BTC-USD", BreakoutProvider(), CFG, asset_type="crypto")["signal"]
     assert a["dedupe_key"] == b["dedupe_key"]
+
+
+# --- signal quality breakdown (#10) --------------------------------------
+
+def test_buy_signal_has_quality_breakdown():
+    sig = analyze_ticker("BTC-USD", BreakoutProvider(), CFG, asset_type="crypto")["signal"]
+    q = sig["quality"]
+    assert q, "expected a non-empty quality breakdown"
+    labels = {item["label"] for item in q}
+    # bullish factors should be present
+    assert {"Trend", "Volume", "Breakout"} <= labels
+    for item in q:
+        assert "points" in item and isinstance(item["points"], (int, float))
+
+
+def test_sell_signal_has_bearish_breakdown():
+    sig = analyze_ticker("BTC-USD", BreakdownProvider(), CFG, asset_type="crypto")["signal"]
+    q = sig["quality"]
+    assert q
+    labels = {item["label"] for item in q}
+    assert "Breakdown" in labels
+
+
+def test_quality_breakdown_helper_signs_and_order():
+    from backend.app.engine.scoring import ConfidenceBreakdown, quality_breakdown
+
+    cb = ConfidenceBreakdown(
+        sub_scores={"mtf_alignment": 100.0, "rvol": 50.0, "breakout_speed": 80.0,
+                    "rsi": 60.0, "macd": 40.0},
+        weights={"mtf_alignment": 0.30, "rvol": 0.20, "breakout_speed": 0.20,
+                 "rsi": 0.15, "macd": 0.15},
+        weighted_total=0.0, context_adjustment=5.0, final_score=0.0,
+    )
+    items = quality_breakdown(cb, earnings_penalty=15.0)
+    by_label = {i["label"]: i["points"] for i in items}
+    assert by_label["Trend"] == 30.0          # 100 * 0.30
+    assert by_label["Market Context"] == 5.0
+    assert by_label["Earnings Risk"] == -15.0  # penalty is negative
+    # weighted factors are sorted high -> low before the flat adjustments
+    weighted = [i["points"] for i in items if i["factor"]
+                in ("mtf_alignment", "rvol", "breakout_speed", "rsi", "macd")]
+    assert weighted == sorted(weighted, reverse=True)

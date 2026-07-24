@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .users import UserStore, wants
+
 
 class SentStore:
     """Small SQLite dedupe log of already-sent signal keys."""
@@ -64,6 +66,8 @@ class SignalWatcher:
         alert_on: list[str] | None = None,
         poll_seconds: float = 300.0,
         sent_store: SentStore | None = None,
+        user_store: UserStore | None = None,
+        on_sent: Callable[[dict], None] | None = None,
     ):
         self.notifier = notifier
         self.analyze_fn = analyze_fn
@@ -71,8 +75,35 @@ class SignalWatcher:
         self.alert_on = alert_on or ["breakout", "breakdown"]
         self.poll_seconds = poll_seconds
         self.sent = sent_store or SentStore()
+        self.user_store = user_store
+        self.on_sent = on_sent      # hook: called with the signal after a successful send
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+
+    def _dispatch(self, sig: dict) -> dict:
+        """Deliver a signal. With a user store: broadcast to every active user
+        whose preferences match (returns ok if at least one delivery succeeds).
+        Without one: fall back to the single configured chat (legacy behaviour)."""
+        if self.user_store is None:
+            return self.notifier.send_signal(sig)
+
+        users = self.user_store.active_users()
+        matched = [u for u in users if wants(u, sig)]
+        if not matched:
+            # No registered recipients — fall back to a legacy single chat if set.
+            if getattr(self.notifier, "chat_id", None):
+                return self.notifier.send_signal(sig)
+            return {"ok": False, "error": "no matching registered users", "delivered": 0}
+
+        delivered, last_error = 0, None
+        for u in matched:
+            res = self.notifier.send_signal(sig, chat_id=u["chat_id"])
+            if res.get("ok"):
+                delivered += 1
+            else:
+                last_error = res.get("error")
+        return {"ok": delivered > 0, "delivered": delivered,
+                "recipients": len(matched), "error": last_error}
 
     def run_once(self) -> list[dict[str, Any]]:
         """Analyze every watched symbol; send + record any new breakout/breakdown.
@@ -95,11 +126,17 @@ class SignalWatcher:
                 summary.append({"symbol": sym, "status": "duplicate", "event": sig["event"]})
                 continue
 
-            send = self.notifier.send_signal(sig)
+            send = self._dispatch(sig)
             if send.get("ok"):
                 self.sent.mark(key)
+                if self.on_sent is not None:
+                    try:
+                        self.on_sent(sig)
+                    except Exception:
+                        pass  # lifecycle/paper hooks must never break delivery
                 summary.append({"symbol": sym, "status": "sent",
-                                "event": sig["event"], "action": sig["action"]})
+                                "event": sig["event"], "action": sig["action"],
+                                "delivered": send.get("delivered")})
             else:
                 summary.append({"symbol": sym, "status": "send_failed",
                                 "error": send.get("error")})

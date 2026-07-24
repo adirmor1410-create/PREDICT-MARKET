@@ -31,15 +31,24 @@ from .engine.analyzer import analyze_ticker
 from .engine.boxes import detect_boxes
 from .engine.util import price_decimals, round_price
 from .history import HistoryStore
-from .notify import SignalWatcher, TelegramError, TelegramNotifier
+from .notify import (
+    SignalWatcher,
+    TelegramBot,
+    TelegramError,
+    TelegramNotifier,
+    UserStore,
+)
 from .notify.signals import SentStore
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _start_telegram_bot()     # user registration (long-polling), if a token is set
     _start_signal_watcher()   # defined below; module is fully loaded by startup
     yield
     if _watcher:
         _watcher.stop()
+    if _bot:
+        _bot.stop()
 
 
 app = FastAPI(title="Darvas Box Scanner", version="2.0.0", lifespan=lifespan)
@@ -55,7 +64,9 @@ _cfg_file = load_config()
 _provider = make_provider(_cfg_file)
 _history = HistoryStore(os.environ.get("HISTORY_DB") or "history.sqlite")
 _notifier = TelegramNotifier()
+_users = UserStore(os.environ.get("USERS_DB") or "users.sqlite")
 _watcher: SignalWatcher | None = None
+_bot: TelegramBot | None = None
 
 # --------------------------------------------------------------------------
 # Middleware: optional API-key auth + per-IP rate limiting
@@ -310,7 +321,10 @@ def _analyze_for_alert(sym: str) -> dict:
 def notify_status():
     cfg = get_config().get("signals", {})
     return {
-        "configured": _notifier.configured,
+        "configured": _notifier.configured,          # legacy single-chat config
+        "bot_configured": _notifier.token_configured,  # enough to register users
+        "registered_users": _users.count_active(),
+        "bot_running": bool(_bot and _bot._thread and _bot._thread.is_alive()),
         "watch": cfg.get("watch", []),
         "poll_seconds": cfg.get("poll_seconds", 300),
         "alert_on": cfg.get("alert_on", ["breakout", "breakdown"]),
@@ -318,12 +332,24 @@ def notify_status():
     }
 
 
+@app.get("/api/notify/users")
+def notify_users():
+    """Registered Telegram users (chat ids masked) and their preferences."""
+    def _mask(cid: str) -> str:
+        return cid if len(cid) <= 4 else "…" + cid[-4:]
+    return {"users": [
+        {"chat_id": _mask(u["chat_id"]), "username": u["username"],
+         "active": u["active"], "prefs": u["prefs"]}
+        for u in _users.all_users()
+    ]}
+
+
 @app.post("/api/notify/test")
 def notify_test():
-    """Send a sample signal so you can verify the bot token / chat id / format."""
-    if not _notifier.configured:
+    """Send a sample signal to all registered users (or the legacy chat) to verify."""
+    if not _notifier.token_configured:
         raise HTTPException(status_code=400,
-                            detail="Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID first.")
+                            detail="Set TELEGRAM_BOT_TOKEN first, then /start the bot.")
     sample = {
         "symbol": "BTC-USD", "action": "BUY", "current_price": 118250,
         "entry_low": 118200, "entry_high": 118350,
@@ -334,9 +360,14 @@ def notify_test():
             "RVOL 1.8× — volume confirms",
             "Uptrend intact: price > EMA50 > EMA200",
         ],
+        "quality": [
+            {"factor": "mtf_alignment", "label": "Trend", "points": 26.0},
+            {"factor": "rvol", "label": "Volume", "points": 18.0},
+            {"factor": "breakout_speed", "label": "Breakout", "points": 20.0},
+        ],
     }
     try:
-        res = _notifier.send_signal(sample, asset_type="crypto")
+        res = _broadcast_signal(sample, asset_type="crypto")
     except TelegramError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if not res.get("ok"):
@@ -344,12 +375,32 @@ def notify_test():
     return res
 
 
+def _broadcast_signal(sig: dict, asset_type: str | None = None) -> dict:
+    """Send a signal to every active registered user (pref-filtered), falling
+    back to the legacy single chat id when there are no registered recipients."""
+    from .notify.users import wants
+    users = [u for u in _users.active_users() if wants(u, sig)]
+    if not users:
+        if _notifier.chat_id:
+            return _notifier.send_signal(sig, asset_type=asset_type)
+        raise TelegramError("No registered users yet — send /start to the bot first.")
+    delivered, last_error = 0, None
+    for u in users:
+        r = _notifier.send_signal(sig, asset_type=asset_type, chat_id=u["chat_id"])
+        if r.get("ok"):
+            delivered += 1
+        else:
+            last_error = r.get("error")
+    return {"ok": delivered > 0, "sent": delivered > 0, "delivered": delivered,
+            "recipients": len(users), "error": last_error}
+
+
 @app.post("/api/notify/signal/{ticker}")
 def notify_signal(ticker: str):
     """Analyze one ticker and, if there's a fresh breakout/breakdown, send it."""
-    if not _notifier.configured:
+    if not _notifier.token_configured:
         raise HTTPException(status_code=400,
-                            detail="Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID first.")
+                            detail="Set TELEGRAM_BOT_TOKEN first, then /start the bot.")
     try:
         result = analyze_ticker(ticker, _provider, get_config(),
                                 asset_type=asset_type_of(ticker))
@@ -360,22 +411,32 @@ def notify_signal(ticker: str):
         return {"ok": False, "sent": False,
                 "reason": f"No breakout/breakdown right now ({result['recommendation']})."}
     try:
-        res = _notifier.send_signal(sig, asset_type=asset_type_of(ticker))
+        res = _broadcast_signal(sig, asset_type=asset_type_of(ticker))
     except TelegramError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if not res.get("ok"):
         raise HTTPException(status_code=502, detail=res.get("error"))
     return {"ok": True, "sent": True, "action": sig["action"], "event": sig["event"],
-            "message_id": res.get("message_id")}
+            "delivered": res.get("delivered"), "recipients": res.get("recipients")}
+
+
+def _start_telegram_bot():
+    """Launch the long-polling registration bot when a bot token is set. Users
+    then connect with /start — no manual chat id needed."""
+    global _bot
+    if _notifier.token_configured:
+        _bot = TelegramBot(token=_notifier.token, store=_users)
+        _bot.start()
 
 
 def _start_signal_watcher():
-    """Launch the background signal watcher when Telegram is configured and a
-    server-side watch list is present."""
+    """Launch the background signal watcher when a bot token is set and a
+    server-side watch list is present. Alerts broadcast to every registered
+    user (filtered by their preferences); a legacy TELEGRAM_CHAT_ID still works."""
     global _watcher
     cfg = get_config().get("signals", {})
     watch = cfg.get("watch") or []
-    if _notifier.configured and watch:
+    if _notifier.token_configured and watch:
         _watcher = SignalWatcher(
             notifier=_notifier,
             analyze_fn=_analyze_for_alert,
@@ -383,6 +444,7 @@ def _start_signal_watcher():
             alert_on=cfg.get("alert_on", ["breakout", "breakdown"]),
             poll_seconds=float(cfg.get("poll_seconds", 300)),
             sent_store=SentStore(os.environ.get("SIGNALS_DB") or "signals.sqlite"),
+            user_store=_users,
         )
         _watcher.start()
 

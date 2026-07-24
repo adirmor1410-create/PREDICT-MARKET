@@ -111,6 +111,15 @@ def build_signal_message(
     reasons = signal.get("reasons") or ["Darvas box breakout system"]
     reason_lines = "\n".join(f"• {r}" for r in reasons)
 
+    quality_block = ""
+    quality = signal.get("quality")
+    if quality:
+        q_lines = "\n".join(
+            f"• {q['label']}: {'+' if q['points'] >= 0 else '−'}{abs(q['points']):g}"
+            for q in quality
+        )
+        quality_block = f"🧩 <b>Score Breakdown:</b>\n{q_lines}\n\n"
+
     text = (
         f"🚨 <b>SIGNAL</b>\n"
         f"\n"
@@ -125,6 +134,7 @@ def build_signal_message(
         f"📊 <b>Confidence:</b> {int(round(signal['confidence']))}%\n"
         f"⏱ <b>Timeframe:</b> {signal.get('timeframe', '1D')}\n"
         f"\n"
+        f"{quality_block}"
         f"📝 <b>Reason:</b>\n"
         f"{reason_lines}\n"
         f"\n"
@@ -155,20 +165,29 @@ class TelegramNotifier:
     def configured(self) -> bool:
         return bool(self.token and self.chat_id)
 
-    def send_signal(self, signal: dict[str, Any], asset_type: str | None = None,
-                    exchange: str | None = None) -> dict[str, Any]:
-        """Build and send a directional signal message."""
-        text, reply_markup = build_signal_message(signal, asset_type, exchange)
-        return self.send_message(text, reply_markup)
+    @property
+    def token_configured(self) -> bool:
+        """Enough to run the registration bot / broadcast (no single chat id needed)."""
+        return bool(self.token)
 
-    def send_message(self, text: str, reply_markup: dict | None = None) -> dict[str, Any]:
-        if not self.configured:
+    def send_signal(self, signal: dict[str, Any], asset_type: str | None = None,
+                    exchange: str | None = None,
+                    chat_id: str | int | None = None) -> dict[str, Any]:
+        """Build and send a directional signal message (optionally to a specific chat)."""
+        text, reply_markup = build_signal_message(signal, asset_type, exchange)
+        return self.send_message(text, reply_markup, chat_id=chat_id)
+
+    def send_message(self, text: str, reply_markup: dict | None = None,
+                     chat_id: str | int | None = None) -> dict[str, Any]:
+        target = chat_id if chat_id is not None else self.chat_id
+        if not self.token or target is None:
             raise TelegramError(
-                "Telegram not configured: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID."
+                "Telegram not configured: set TELEGRAM_BOT_TOKEN (and a chat id "
+                "or register users via the bot)."
             )
         url = f"{TELEGRAM_API}/bot{self.token}/sendMessage"
         payload: dict[str, Any] = {
-            "chat_id": self.chat_id,
+            "chat_id": target,
             "text": text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
