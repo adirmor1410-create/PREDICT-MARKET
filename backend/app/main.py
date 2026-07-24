@@ -30,6 +30,7 @@ from .data.symbols import (
 from .backtest import run_backtest
 from .engine.analyzer import analyze_ticker
 from .engine.boxes import detect_boxes
+from .scheduler import PriceScheduler
 from .engine.util import price_decimals, round_price
 from .history import HistoryStore
 from .notify import (
@@ -43,6 +44,7 @@ from .notify.signals import SentStore
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _start_price_scheduler()  # single loop refreshing live prices into one cache
     _start_telegram_bot()     # user registration (long-polling), if a token is set
     _start_signal_watcher()   # defined below; module is fully loaded by startup
     yield
@@ -50,6 +52,8 @@ async def lifespan(app: FastAPI):
         _watcher.stop()
     if _bot:
         _bot.stop()
+    if _scheduler:
+        _scheduler.stop()
 
 
 app = FastAPI(title="Darvas Box Scanner", version="2.0.0", lifespan=lifespan)
@@ -68,6 +72,11 @@ _notifier = TelegramNotifier()
 _users = UserStore(os.environ.get("USERS_DB") or "users.sqlite")
 _watcher: SignalWatcher | None = None
 _bot: TelegramBot | None = None
+_scheduler = PriceScheduler(
+    _provider,
+    interval=float(_cfg_file.get("data", {}).get("live_price_ttl_seconds", 5)),
+    initial_symbols=[s.upper() for s in _cfg_file.get("signals", {}).get("watch", [])],
+)
 
 # --------------------------------------------------------------------------
 # Middleware: optional API-key auth + per-IP rate limiting
@@ -275,14 +284,22 @@ def candles(
 
 @app.get("/api/live/{ticker}")
 def live(ticker: str):
-    """Cheap live-price poll for the chart's real-time tick (CachedProvider
-    caches this for ~30s, so frequent polling from an open chart is safe)."""
-    if not hasattr(_provider, "live_price"):
+    """Live-price poll for the chart's real-time tick. Served from the central
+    price scheduler's shared cache — one provider call per symbol per interval no
+    matter how many charts are open — and the symbol is subscribed for refresh."""
+    if not _scheduler.has_live:
         raise HTTPException(status_code=501, detail="provider has no live price")
-    price = _provider.live_price(ticker.upper())
-    if price is None:
+    entry = _scheduler.get_price(ticker.upper())
+    if entry is None:
         raise HTTPException(status_code=502, detail=f"Live price unavailable for {ticker}")
-    return {"ticker": ticker.upper(), "price": round_price(price), "ts": time.time()}
+    return {"ticker": ticker.upper(), "price": round_price(entry["price"]),
+            "ts": entry["ts"]}
+
+
+@app.get("/api/scheduler/status")
+def scheduler_status():
+    """Introspection for the centralized price scheduler."""
+    return _scheduler.status()
 
 
 # --------------------------------------------------------------------------
@@ -442,6 +459,11 @@ def notify_signal(ticker: str):
         raise HTTPException(status_code=502, detail=res.get("error"))
     return {"ok": True, "sent": True, "action": sig["action"], "event": sig["event"],
             "delivered": res.get("delivered"), "recipients": res.get("recipients")}
+
+
+def _start_price_scheduler():
+    """Start the single background loop that keeps live prices warm in one cache."""
+    _scheduler.start()
 
 
 def _start_telegram_bot():
