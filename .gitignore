@@ -12,5 +12,10 @@ frontend/dist/
 data_cache.sqlite
 history.sqlite
 signals.sqlite
+users.sqlite
+lifecycle.sqlite
+paper.sqlite
+journal.sqlite
+*.sqlite
 profiles.json
 *.log

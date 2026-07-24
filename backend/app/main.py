@@ -30,6 +30,9 @@ from .data.symbols import (
 from .backtest import run_backtest
 from .engine.analyzer import analyze_ticker
 from .engine.boxes import detect_boxes
+from .journal import TradeJournal
+from .lifecycle import SignalLifecycle
+from .paper import PaperTrader
 from .scheduler import PriceScheduler
 from .engine.util import price_decimals, round_price
 from .history import HistoryStore
@@ -72,10 +75,32 @@ _notifier = TelegramNotifier()
 _users = UserStore(os.environ.get("USERS_DB") or "users.sqlite")
 _watcher: SignalWatcher | None = None
 _bot: TelegramBot | None = None
+
+_paper_cfg = _cfg_file.get("paper_trading", {})
+_lifecycle = SignalLifecycle(os.environ.get("LIFECYCLE_DB") or "lifecycle.sqlite")
+_paper = PaperTrader(
+    os.environ.get("PAPER_DB") or "paper.sqlite",
+    starting_balance=float(_paper_cfg.get("starting_balance", 10_000)),
+    risk_pct=float(_paper_cfg.get("risk_pct", 1.0)),
+)
+_journal = TradeJournal(os.environ.get("JOURNAL_DB") or "journal.sqlite")
+
+
+def _resolve_on_prices(snapshot: dict) -> None:
+    """Scheduler hook: advance lifecycle + paper positions against fresh prices."""
+    for sym, entry in snapshot.items():
+        price = entry.get("price")
+        if price is None:
+            continue
+        _lifecycle.update_from_price(sym, price)
+        _paper.update_from_price(sym, price)
+
+
 _scheduler = PriceScheduler(
     _provider,
     interval=float(_cfg_file.get("data", {}).get("live_price_ttl_seconds", 5)),
     initial_symbols=[s.upper() for s in _cfg_file.get("signals", {}).get("watch", [])],
+    on_refresh=_resolve_on_prices,
 )
 
 # --------------------------------------------------------------------------
@@ -351,6 +376,79 @@ def backtest(
 
 
 # --------------------------------------------------------------------------
+# Signal lifecycle (spec #4)
+# --------------------------------------------------------------------------
+
+@app.get("/api/lifecycle/active")
+def lifecycle_active():
+    """Signals currently being tracked toward TP/SL."""
+    return {"signals": _lifecycle.active()}
+
+
+@app.get("/api/lifecycle/recent")
+def lifecycle_recent(limit: int = Query(100, ge=1, le=500)):
+    return {"signals": _lifecycle.list_recent(limit)}
+
+
+@app.get("/api/lifecycle/stats")
+def lifecycle_stats():
+    return _lifecycle.stats()
+
+
+# --------------------------------------------------------------------------
+# Paper trading (spec #7)
+# --------------------------------------------------------------------------
+
+@app.get("/api/paper/summary")
+def paper_summary():
+    """Virtual account: balance, realized P/L, win rate, open/closed counts."""
+    return _paper.summary()
+
+
+@app.get("/api/paper/positions")
+def paper_positions(status: str | None = Query(None, pattern="^(open|closed)$"),
+                    limit: int = Query(100, ge=1, le=500)):
+    return {"positions": _paper.positions(status=status, limit=limit)}
+
+
+@app.post("/api/paper/reset")
+def paper_reset():
+    _paper.reset()
+    return {"ok": True, **_paper.summary()}
+
+
+# --------------------------------------------------------------------------
+# Trade journal (spec #8)
+# --------------------------------------------------------------------------
+
+class JournalEntry(BaseModel):
+    decision: str = Field(..., description="entered | ignored | watching")
+    signal_key: str | None = None
+    symbol: str | None = None
+    notes: str = ""
+
+
+@app.post("/api/journal")
+def journal_add(entry: JournalEntry):
+    try:
+        row = _journal.record(entry.signal_key, entry.symbol, entry.decision, entry.notes)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return {"ok": True, "entry": row}
+
+
+@app.get("/api/journal")
+def journal_list(limit: int = Query(100, ge=1, le=500)):
+    return {"entries": _journal.list(limit)}
+
+
+@app.get("/api/journal/compare")
+def journal_compare():
+    """Compare the user's entered/ignored decisions to how signals resolved."""
+    return _journal.compare_to_system(_lifecycle)
+
+
+# --------------------------------------------------------------------------
 # Telegram signal alerts
 # --------------------------------------------------------------------------
 
@@ -491,8 +589,16 @@ def _start_signal_watcher():
             poll_seconds=float(cfg.get("poll_seconds", 300)),
             sent_store=SentStore(os.environ.get("SIGNALS_DB") or "signals.sqlite"),
             user_store=_users,
+            on_sent=_on_signal_sent,
         )
         _watcher.start()
+
+
+def _on_signal_sent(sig: dict) -> None:
+    """When a signal is delivered: start lifecycle tracking and open a paper trade."""
+    _lifecycle.record_and_send(sig)
+    if _cfg_file.get("paper_trading", {}).get("auto_trade", True):
+        _paper.open_from_signal(sig)
 
 
 # --------------------------------------------------------------------------

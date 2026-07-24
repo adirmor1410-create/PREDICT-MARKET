@@ -93,6 +93,12 @@ signals:
 signal_timeframe: "1D"        # timeframe label shown in the Telegram message
 signal_entry_zone_atr: 0.05   # half-width of the entry band around price, in ATRs
 
+# --- Paper trading (spec #7): virtual account that auto-trades every signal ---
+paper_trading:
+  starting_balance: 10000     # virtual account starting equity
+  risk_pct: 1.0               # % of balance risked per simulated trade
+  auto_trade: true            # open a paper position on every delivered signal
+
 # --- Recommendation bands ---
 recommendation:
   strong_buy_min: 75          # also requires full MTF alignment + confirmed breakout

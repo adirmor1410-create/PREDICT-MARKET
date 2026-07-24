@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 
 class PriceScheduler:
     def __init__(self, provider, interval: float = 5.0,
-                 initial_symbols: list[str] | None = None):
+                 initial_symbols: list[str] | None = None,
+                 on_refresh: Callable[[dict[str, dict]], None] | None = None):
         self.provider = provider
         self.interval = max(1.0, float(interval))
         self._symbols: set[str] = {s.upper() for s in (initial_symbols or [])}
@@ -29,6 +30,9 @@ class PriceScheduler:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._last_refresh: float | None = None
+        # Optional hook called with the price snapshot after each refresh — used
+        # to resolve signal lifecycle / paper positions against fresh prices.
+        self.on_refresh = on_refresh
 
     @property
     def has_live(self) -> bool:
@@ -99,6 +103,11 @@ class PriceScheduler:
             if self._fetch(sym) is not None:
                 n += 1
         self._last_refresh = time.time()
+        if self.on_refresh is not None:
+            try:
+                self.on_refresh(self.snapshot())
+            except Exception:
+                pass  # a resolver error must never kill the price loop
         return n
 
     # --- background loop --------------------------------------------------
