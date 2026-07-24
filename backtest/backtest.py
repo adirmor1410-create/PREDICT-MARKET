@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Backtesting harness: replay historical data through the decision engine.
+"""Backtesting CLI: replay historical data through the decision engine.
 
-Walk-forward: at each historical day, the engine sees only data up to that day
-(no lookahead), produces its recommendation/score/levels, and the harness then
-checks what price actually did — did the target get hit before the stop within
-the horizon? Use this to validate confidence_score_weights before trusting
-live signals.
+Walk-forward: at each historical day the engine sees only data up to that day
+(no lookahead), produces its recommendation/score/levels, and the harness checks
+whether the target was hit before the stop within the horizon. The heavy lifting
+lives in `backend.app.backtest` so the CLI and the API report identical numbers.
 
 Usage:
     python backtest/backtest.py AAPL                     # live data (yfinance)
@@ -18,140 +17,56 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-import pandas as pd
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.app.config import load_config                     # noqa: E402
-from backend.app.data import make_provider                     # noqa: E402
-from backend.app.data.provider import MarketDataProvider       # noqa: E402
-from backend.app.engine.analyzer import analyze_ticker         # noqa: E402
+from backend.app.backtest import (                              # noqa: E402
+    ReplayProvider,
+    run_backtest,
+    trade_outcome,
+)
+from backend.app.config import load_config                      # noqa: E402
+from backend.app.data import make_provider                      # noqa: E402
+
+__all__ = ["ReplayProvider", "run_backtest", "trade_outcome", "main"]
 
 
-def _strip_tz(df: pd.DataFrame) -> pd.DataFrame:
-    if isinstance(df.index, pd.DatetimeIndex) and df.index.tz is not None:
-        df = df.copy()
-        df.index = df.index.tz_localize(None)
-    return df
-
-
-class ReplayProvider(MarketDataProvider):
-    """Serves pre-fetched frames truncated at a cutoff date — the engine can
-    never see the future."""
-
-    def __init__(self, frames: dict[tuple[str, str], pd.DataFrame]):
-        # Force every frame tz-naive so slicing by a tz-naive cutoff never hits
-        # "Cannot compare tz-naive and tz-aware".
-        self.frames = {k: _strip_tz(v) for k, v in frames.items()}
-        self.cutoff: pd.Timestamp | None = None
-
-    def fetch(self, symbol: str, timeframe: str, force: bool = False) -> pd.DataFrame:
-        df = self.frames[(symbol.upper(), timeframe)]
-        if self.cutoff is not None:
-            df = df.loc[:self.cutoff]
-        return df
-
-
-def trade_outcome(daily: pd.DataFrame, i: int, entry: float, stop: float, target: float,
-                  horizon: int) -> tuple[str, float]:
-    """Walk forward from bar i+1: which level gets hit first within the horizon?"""
-    window = daily.iloc[i + 1 : i + 1 + horizon]
-    for _, bar in window.iterrows():
-        # Conservative: if both levels are inside one bar's range, count the stop.
-        if bar["low"] <= stop:
-            return "stop", (stop - entry) / entry * 100
-        if bar["high"] >= target:
-            return "target", (target - entry) / entry * 100
-    if len(window) == 0:
-        return "open", 0.0
-    last = float(window["close"].iloc[-1])
-    return "expired", (last - entry) / entry * 100
-
-
-def run_backtest(ticker: str, step: int, horizon: int, warmup: int) -> None:
-    cfg = load_config()
-    live = make_provider(cfg)
-    symbols = [ticker, cfg["market_context"]["spy_symbol"],
-               cfg["market_context"]["qqq_symbol"], cfg["market_context"]["vix_symbol"]]
-    frames: dict[tuple[str, str], pd.DataFrame] = {}
-    for sym in symbols:
-        for tf in ("daily", "weekly", "4h"):
-            try:
-                frames[(sym.upper(), tf)] = live.fetch(sym, tf)
-            except Exception as e:
-                print(f"warning: no data for {sym} {tf}: {e}", file=sys.stderr)
-                frames[(sym.upper(), tf)] = pd.DataFrame(
-                    columns=["open", "high", "low", "close", "volume"]
-                )
-
-    replay = ReplayProvider(frames)
-    daily = frames[(ticker.upper(), "daily")]
-    n = len(daily)
-    if n < warmup + horizon + 1:
-        sys.exit(f"not enough daily history for {ticker}: {n} bars")
-
-    rows = []
-    attempts = 0
-    failures = 0
-    first_error: str | None = None
-    for i in range(warmup, n - horizon, step):
-        attempts += 1
-        replay.cutoff = daily.index[i]
-        try:
-            res = analyze_ticker(ticker, replay, cfg)
-        except Exception as e:  # never silently hide why an eval failed
-            failures += 1
-            if first_error is None:
-                first_error = f"{type(e).__name__}: {e}"
-            continue
-        rec = res["recommendation"]
-        risk = res["risk"]
-        outcome, ret = ("n/a", 0.0)
-        if rec in ("Strong Buy", "Buy") and risk["valid"]:
-            outcome, ret = trade_outcome(
-                daily, i, risk["entry"], risk["stop"], risk["target"], horizon
-            )
-        rows.append({
-            "date": str(daily.index[i].date()),
-            "recommendation": rec,
-            "score": res["confidence_score"],
-            "outcome": outcome,
-            "return_pct": round(ret, 2),
-        })
-
-    if failures:
-        print(f"note: {failures}/{attempts} evaluations failed. "
-              f"First error: {first_error}", file=sys.stderr)
-    _report(ticker, rows, horizon)
-
-
-def _report(ticker: str, rows: list[dict], horizon: int) -> None:
-    if not rows:
-        print("no evaluations produced — every analysis attempt failed "
-              "(see the error note above for the cause).")
-        return
-    by_rec: dict[str, list[dict]] = defaultdict(list)
-    for r in rows:
-        by_rec[r["recommendation"]].append(r)
-
-    print(f"\nBacktest: {ticker}  ({len(rows)} evaluations, horizon {horizon} bars)")
+def _report(res: dict) -> None:
+    trades = res["trades"]
+    m = res["metrics"]
+    print(f"\nBacktest: {res['ticker']}  "
+          f"({res['evaluations']} evaluations, horizon {res['horizon']} bars)")
     print("-" * 72)
-    print(f"{'recommendation':<14} {'count':>6} {'avg score':>10} {'trades':>7} "
-          f"{'wins':>5} {'losses':>7} {'win rate':>9} {'avg ret%':>9}")
-    for rec in ("Strong Buy", "Buy", "Stay", "Sell"):
+
+    by_rec: dict[str, list[dict]] = defaultdict(list)
+    for t in trades:
+        by_rec[t["recommendation"]].append(t)
+    print(f"{'recommendation':<14} {'trades':>7} {'avg score':>10} {'wins':>5} "
+          f"{'losses':>7} {'win rate':>9} {'avg ret%':>9}")
+    for rec in ("Strong Buy", "Buy"):
         group = by_rec.get(rec, [])
         if not group:
             continue
+        resolved = [g for g in group if g["outcome"] in ("target", "stop", "expired")]
+        wins = [g for g in resolved if g["return_pct"] > 0]
+        losses = [g for g in resolved if g["return_pct"] <= 0]
         avg_score = sum(g["score"] for g in group) / len(group)
-        trades = [g for g in group if g["outcome"] in ("target", "stop", "expired")]
-        wins = [t for t in trades if t["outcome"] == "target"]
-        losses = [t for t in trades if t["outcome"] == "stop"]
-        win_rate = f"{len(wins) / len(trades) * 100:.0f}%" if trades else "-"
-        avg_ret = (
-            f"{sum(t['return_pct'] for t in trades) / len(trades):+.2f}" if trades else "-"
-        )
-        print(f"{rec:<14} {len(group):>6} {avg_score:>10.1f} {len(trades):>7} "
-              f"{len(wins):>5} {len(losses):>7} {win_rate:>9} {avg_ret:>9}")
+        win_rate = f"{len(wins) / len(resolved) * 100:.0f}%" if resolved else "-"
+        avg_ret = (f"{sum(g['return_pct'] for g in resolved) / len(resolved):+.2f}"
+                   if resolved else "-")
+        print(f"{rec:<14} {len(resolved):>7} {avg_score:>10.1f} {len(wins):>5} "
+              f"{len(losses):>7} {win_rate:>9} {avg_ret:>9}")
+
+    print("-" * 72)
+    pf = m["profit_factor"]
+    pf_str = "∞" if pf is None else f"{pf:.2f}"
+    print("Strategy metrics (all Buy/Strong Buy trades):")
+    print(f"  total trades   : {m['total_trades']}")
+    print(f"  win rate       : {m['win_rate']:.1f}%")
+    print(f"  profit factor  : {pf_str}")
+    print(f"  avg win        : {m['avg_win_pct']:+.2f}%")
+    print(f"  avg loss       : {m['avg_loss_pct']:+.2f}%")
+    print(f"  expectancy     : {m['expectancy_pct']:+.2f}% / trade")
+    print(f"  max drawdown   : {m['max_drawdown_pct']:.2f}%")
     print("-" * 72)
     print("Signals are technical-rule outputs, not guaranteed predictions.")
 
@@ -163,7 +78,18 @@ def main() -> None:
     p.add_argument("--horizon", type=int, default=40, help="bars to resolve each trade")
     p.add_argument("--warmup", type=int, default=250, help="bars of history before first eval")
     args = p.parse_args()
-    run_backtest(args.ticker.upper(), args.step, args.horizon, args.warmup)
+
+    cfg = load_config()
+    provider = make_provider(cfg)
+    try:
+        res = run_backtest(args.ticker.upper(), provider, cfg,
+                           step=args.step, horizon=args.horizon, warmup=args.warmup)
+    except ValueError as e:
+        sys.exit(str(e))
+    if not res["trades"]:
+        print("no Buy/Strong Buy trades were produced over this window.")
+        return
+    _report(res)
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ from .data.symbols import (
     list_sectors,
     search_symbols,
 )
+from .backtest import run_backtest
 from .engine.analyzer import analyze_ticker
 from .engine.boxes import detect_boxes
 from .engine.util import price_decimals, round_price
@@ -307,6 +308,29 @@ def history_csv(ticker: str):
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{ticker.upper()}_history.csv"'},
     )
+
+
+# --------------------------------------------------------------------------
+# Backtesting (spec #6)
+# --------------------------------------------------------------------------
+
+@app.get("/api/backtest/{ticker}")
+def backtest(
+    ticker: str,
+    step: int = Query(3, ge=1, le=20, description="evaluate every Nth bar"),
+    horizon: int = Query(40, ge=5, le=120, description="bars to resolve each trade"),
+    warmup: int = Query(250, ge=60, le=1000, description="history before first eval"),
+    trades: int = Query(50, ge=0, le=500, description="max trades to return"),
+):
+    """Walk-forward backtest: win rate, profit factor, max drawdown, avg win/loss."""
+    try:
+        result = run_backtest(ticker, _provider, get_config(),
+                              step=step, horizon=horizon, warmup=warmup)
+    except (DataUnavailableError, ValueError) as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    # Trim the trade list in the response (metrics already summarize all of them).
+    result["trades"] = result["trades"][-trades:] if trades else []
+    return result
 
 
 # --------------------------------------------------------------------------
