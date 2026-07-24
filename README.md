@@ -18,9 +18,11 @@ target, position size) — computed by a deterministic Darvas-box decision engin
   still-open bar ticks live. `GET /api/live/{ticker}` backs it; new provider
   fetches are cached for `data.live_price_ttl_seconds` (5s default) so an open
   chart tab is cheap regardless of how many users have it open.
-- **Telegram breakout/breakdown alerts** — the server messages you (or a channel)
-  on **every new breakout (BUY) and breakdown (SELL)**, telling you exactly what to
-  do, in a clean signal format with a one-tap **Open Chart on TradingView** button:
+- **Telegram breakout/breakdown alerts (multi-user, self-registering)** — the
+  server messages **every registered user** on **every new breakout (BUY) and
+  breakdown (SELL)**, telling them exactly what to do, in a clean signal format
+  with a one-tap **Open Chart on TradingView** button and a per-factor score
+  breakdown:
   ```
   🚨 SIGNAL
 
@@ -35,6 +37,11 @@ target, position size) — computed by a deterministic Darvas-box decision engin
   📊 Confidence: 87%
   ⏱ Timeframe: 1D
 
+  🧩 Score Breakdown:
+  • Trend: +26
+  • Breakout: +20
+  • Volume: +18
+
   📝 Reason:
   • Closed above the 20-day Darvas box top
   • RVOL 1.8× — volume confirms
@@ -42,10 +49,11 @@ target, position size) — computed by a deterministic Darvas-box decision engin
 
   🕒 22/07/2026 19:35 UTC
   ```
-  Set two env vars and a watch list:
+  **Users register themselves** — no manual chat id. Set one env var and a watch
+  list, then anyone sends **`/start`** to the bot:
   ```bash
-  export TELEGRAM_BOT_TOKEN=123456:ABC...   # from @BotFather
-  export TELEGRAM_CHAT_ID=-1001234567890    # your chat/channel id
+  export TELEGRAM_BOT_TOKEN=123456:ABC...   # from @BotFather (that's all you need)
+  # TELEGRAM_CHAT_ID is still honoured as a legacy single-recipient fallback
   ```
   ```yaml
   # config.yaml
@@ -54,11 +62,48 @@ target, position size) — computed by a deterministic Darvas-box decision engin
     poll_seconds: 300
     alert_on: [breakout, breakdown]         # which events to alert on
   ```
-  The watcher de-duplicates by the breakout candle (symbol + BUY/SELL + candle date)
-  so each event alerts once. Endpoints: `POST /api/notify/test` (send a sample to
-  verify your bot), `POST /api/notify/signal/{ticker}` (send the current signal now —
-  also wired to a **📤 Send to Telegram** button on the trade plan),
-  `GET /api/notify/status`.
+  A long-polling bot (no public URL / webhook needed) handles registration and
+  **per-user preferences** — each user controls their own alerts:
+  ```
+  /start                  register & start receiving alerts
+  /stop                   unsubscribe
+  /symbols BTC-USD ETH    only these symbols (or "all")
+  /minconfidence 70       only alerts at/above this confidence
+  /alerts buy|sell|both   which directions to receive
+  /timeframes 1D 4H       which timeframes to receive
+  /status                 show your settings   ·   /help
+  ```
+  Users are stored in SQLite (activate/deactivate, multiple recipients); each
+  broadcast is filtered by the recipient's preferences. The watcher de-duplicates
+  by the breakout candle (symbol + BUY/SELL + timeframe + candle date) so each
+  event alerts once. Endpoints: `POST /api/notify/test`, `POST
+  /api/notify/signal/{ticker}` (also wired to a **📤 Send to Telegram** button on
+  the trade plan), `GET /api/notify/status`, `GET /api/notify/users`.
+- **Signal quality breakdown** — every signal shows *why* it scored what it did as
+  signed per-factor points (Trend +26, Volume +18, Breakout +20, Market Context +3,
+  Earnings Risk −15), in the API (`math.quality_breakdown`) and the Telegram message.
+- **Signal update notifications** — instead of a duplicate alert on the same
+  breakout candle, the server sends a concise **🔄 SIGNAL UPDATE** only when the
+  signal changes materially (confidence moved, volume confirmation improved, or the
+  target / stop shifted). Configurable under `signals.updates`.
+- **Signal lifecycle tracking** — every signal is tracked
+  `DETECTED → CONFIRMED → SENT → ACTIVE → (TP Hit | SL Hit | Expired)` and resolved
+  against live prices. `GET /api/lifecycle/{active,recent,stats}`.
+- **Paper-trading simulator** — a virtual account auto-opens a position on every
+  delivered signal (sized to risk `paper_trading.risk_pct` of the balance), closes
+  it on TP/SL, and compounds the balance so you can evaluate the strategy with no
+  real money. `GET /api/paper/{summary,positions}`, `POST /api/paper/reset`.
+- **Trade journal** — record what you actually did after a signal (entered /
+  ignored / watching, plus notes) and compare your decisions to how the signals
+  resolved (did the ones you skipped go on to hit target?). `GET`/`POST
+  /api/journal`, `GET /api/journal/compare`.
+- **Backtesting API** — walk-forward replay with full strategy metrics (win rate,
+  profit factor, max drawdown, avg win/loss, expectancy, total trades) at
+  `GET /api/backtest/{ticker}`, sharing one engine with the CLI so both agree.
+- **Centralized price scheduler** — a single background loop refreshes live prices
+  for all watched/requested symbols into one shared cache (Scheduler → Provider →
+  Cache → Users), so N open charts cost one provider call per symbol per interval.
+  `GET /api/scheduler/status`.
 - **Live vs closed price** — signals are computed on the last **closed** daily
   candle (intrabar prices create false breakouts), so the scanner price lags the
   live tick and differs from TradingView (which uses an exchange feed). The header
@@ -187,6 +232,13 @@ The engine is fully deterministic: same candles in, same score out.
 - `GET /api/sectors` — sector list for filters
 - `GET /api/cache/status/{ticker}` — cache age per timeframe
 - `GET /api/history/{ticker}` / `GET /api/history/{ticker}/csv` — analysis log
+- `GET /api/backtest/{ticker}` — walk-forward backtest metrics
+- `GET /api/lifecycle/{active|recent|stats}` — signal lifecycle
+- `GET /api/paper/{summary|positions}` / `POST /api/paper/reset` — paper trading
+- `GET`/`POST /api/journal`, `GET /api/journal/compare` — trade journal
+- `GET /api/notify/{status|users}`, `POST /api/notify/test`,
+  `POST /api/notify/signal/{ticker}` — Telegram alerts
+- `GET /api/scheduler/status` — centralized price scheduler
 - `GET/PUT /api/config`, `POST /api/config/reset`,
   `POST /api/config/profiles/{name}[/apply]`, `DELETE /api/config/profiles/{name}`
 - `GET /api/health`
@@ -233,7 +285,7 @@ before trusting live signals.
 python -m pytest backend/tests
 ```
 
-127 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
+182 tests cover the indicator math (EMA/RSI/MACD/ATR/ADX/RVOL against known
 values), box lifecycle rules (wick-pierce rejection, breakout/breakdown,
 nesting, staleness), risk math, recommendation gating, the API end-to-end,
 bulk scanning, chart data, cache status, history logging, live config editing
@@ -242,13 +294,22 @@ support (asset-type filters, fractional sizing, adaptive price precision), the
 trade plan (market/limit order selection, TP/SL levels, profit:loss ratio,
 dollar profit vs loss, leverage identification), the live-tick simulator
 (never freezes, never saturates), the directional signal builder (breakout→BUY /
-breakdown→SELL with correct level ordering, confidence and reasons), and the
-Telegram notifier (message template, TradingView URL, the send path with HTTP
-mocked, and the watcher's breakout/breakdown dedupe + dispatch).
+breakdown→SELL with correct level ordering, confidence, reasons and the signed
+quality breakdown), the Telegram notifier (message template, TradingView URL,
+the send path with HTTP mocked, and the watcher's dedupe + pref-filtered
+broadcast), the multi-user registry + bot commands, per-user preference
+matching, the backtesting engine (win rate / profit factor / max drawdown /
+avg win-loss), the centralized price scheduler (shared cache, on-demand
+subscription), the signal lifecycle (TP/SL/expiry resolution), the paper-trading
+simulator (risk sizing, P/L, balance) and the trade journal + system comparison,
+and the signal-update detector (significant-change gating + update dispatch).
 
 ## Roadmap items intentionally deferred
 
-Price alerts with web-push, paid data providers (Polygon / Twelve Data), a
-backtest UI, and the portfolio dashboard need external infrastructure or API
-keys to build and verify properly — they slot cleanly into the existing
-provider interface and tab layout when you're ready for them.
+Web-push browser alerts, paid data providers (Polygon / Twelve Data), a
+front-end UI for the new backtest / paper-trading / journal endpoints, and a
+full authentication / subscription / payment layer need external infrastructure
+or API keys to build and verify properly — they slot cleanly into the existing
+provider interface and tab layout when you're ready for them. The backend is
+kept optimized as a personal / small-group trading assistant (SQLite, no Redis /
+Postgres / websocket infrastructure required).
