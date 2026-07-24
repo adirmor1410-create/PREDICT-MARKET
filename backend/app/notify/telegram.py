@@ -150,6 +150,48 @@ def build_signal_message(
     return text, reply_markup
 
 
+def build_update_message(
+    old: dict[str, Any],
+    new: dict[str, Any],
+    changes: list[str],
+    asset_type: str | None = None,
+    exchange: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Render a *change* to an already-sent signal (spec #5), so the user gets a
+    concise update instead of a duplicate alert."""
+    symbol = new["symbol"]
+    if asset_type is None:
+        asset_type = "crypto" if _looks_crypto(symbol) else "stock"
+    action = str(new["action"]).upper()
+    arrow = "📈" if action == "BUY" else "📉"
+    ts = new.get("timestamp") or datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M")
+    change_lines = "\n".join(f"• {c}" for c in changes) or "• Signal refreshed"
+
+    text = (
+        f"🔄 <b>SIGNAL UPDATE</b>\n"
+        f"\n"
+        f"🪙 <b>Asset:</b> {signal_asset(symbol, asset_type)}\n"
+        f"{arrow} <b>Action:</b> {action}\n"
+        f"💰 <b>Current Price:</b> ${fmt_price(new['current_price'])}\n"
+        f"\n"
+        f"📝 <b>What changed:</b>\n{change_lines}\n"
+        f"\n"
+        f"🎯 <b>Entry:</b> ${fmt_price(new['entry_low'])} - ${fmt_price(new['entry_high'])}\n"
+        f"✅ <b>Take Profit:</b> ${fmt_price(new['take_profit'])}\n"
+        f"🛑 <b>Stop Loss:</b> ${fmt_price(new['stop_loss'])}\n"
+        f"📊 <b>Confidence:</b> {int(round(new['confidence']))}%\n"
+        f"\n"
+        f"🕒 {ts} UTC"
+    )
+    reply_markup = {
+        "inline_keyboard": [[
+            {"text": "📈 Open Chart on TradingView ↗️",
+             "url": tradingview_url(symbol, asset_type, exchange)}
+        ]]
+    }
+    return text, reply_markup
+
+
 # --------------------------------------------------------------------------
 # Sender
 # --------------------------------------------------------------------------
@@ -175,6 +217,13 @@ class TelegramNotifier:
                     chat_id: str | int | None = None) -> dict[str, Any]:
         """Build and send a directional signal message (optionally to a specific chat)."""
         text, reply_markup = build_signal_message(signal, asset_type, exchange)
+        return self.send_message(text, reply_markup, chat_id=chat_id)
+
+    def send_update(self, old: dict[str, Any], new: dict[str, Any], changes: list[str],
+                    asset_type: str | None = None, exchange: str | None = None,
+                    chat_id: str | int | None = None) -> dict[str, Any]:
+        """Build and send a signal-update message (spec #5)."""
+        text, reply_markup = build_update_message(old, new, changes, asset_type, exchange)
         return self.send_message(text, reply_markup, chat_id=chat_id)
 
     def send_message(self, text: str, reply_markup: dict | None = None,

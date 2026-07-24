@@ -88,6 +88,13 @@ signals:
   watch: []                   # e.g. [BTC-USD, ETH-USD, AAPL] — server-side alert list
   poll_seconds: 300           # how often to re-scan the watch list
   alert_on: [breakout, breakdown]   # which events to alert on
+  # Signal update notifications (spec #5): re-alert an already-sent signal only
+  # when it changes materially, instead of a duplicate.
+  updates:
+    enabled: true
+    min_confidence_delta: 10      # confidence points changed to trigger an update
+    min_level_change_pct: 1.0     # % move in take-profit / stop-loss to trigger
+    min_volume_points_delta: 5    # improvement in the Volume quality score
 
 # --- Signal presentation ---
 signal_timeframe: "1D"        # timeframe label shown in the Telegram message

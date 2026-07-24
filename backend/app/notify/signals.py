@@ -7,6 +7,7 @@ not on every poll.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -16,8 +17,44 @@ from typing import Any, Callable
 from .users import UserStore, wants
 
 
+def _volume_points(sig: dict) -> float | None:
+    """The 'Volume' contribution from a signal's quality breakdown, if present."""
+    for item in sig.get("quality") or []:
+        if item.get("label") == "Volume":
+            return float(item.get("points", 0))
+    return None
+
+
+def significant_change(old: dict, new: dict, cfg: dict | None = None) -> tuple[bool, list[str]]:
+    """Decide whether a re-analysed signal changed enough to warrant an update
+    (spec #5): a meaningful confidence move, better volume confirmation, or a
+    shifted target / stop. Returns (changed, human-readable change reasons)."""
+    cfg = cfg or {}
+    conf_delta = float(cfg.get("min_confidence_delta", 10))
+    level_pct = float(cfg.get("min_level_change_pct", 1.0))
+    vol_delta = float(cfg.get("min_volume_points_delta", 5))
+    reasons: list[str] = []
+
+    dc = float(new.get("confidence", 0)) - float(old.get("confidence", 0))
+    if abs(dc) >= conf_delta:
+        reasons.append(f"Confidence {'up' if dc > 0 else 'down'} "
+                       f"{old.get('confidence')}% → {new.get('confidence')}%")
+
+    for level, label in (("take_profit", "Take-profit"), ("stop_loss", "Stop-loss")):
+        o, n = old.get(level), new.get(level)
+        if o and n and o != 0 and abs(n - o) / abs(o) * 100 >= level_pct:
+            reasons.append(f"{label} moved {o:g} → {n:g}")
+
+    ov, nv = _volume_points(old), _volume_points(new)
+    if ov is not None and nv is not None and nv - ov >= vol_delta:
+        reasons.append("Volume confirmation improved")
+
+    return (bool(reasons), reasons)
+
+
 class SentStore:
-    """Small SQLite dedupe log of already-sent signal keys."""
+    """Small SQLite dedupe log of already-sent signal keys, plus the last-sent
+    signal snapshot per key (used to detect significant changes for updates)."""
 
     def __init__(self, db_path: str | Path = "signals.sqlite"):
         self.db_path = Path(db_path)
@@ -27,18 +64,34 @@ class SentStore:
                 "CREATE TABLE IF NOT EXISTS sent_signals ("
                 " key TEXT PRIMARY KEY, ts REAL NOT NULL)"
             )
+            # Add the snapshot column on existing databases (idempotent migration).
+            cols = {r[1] for r in con.execute("PRAGMA table_info(sent_signals)")}
+            if "snapshot" not in cols:
+                con.execute("ALTER TABLE sent_signals ADD COLUMN snapshot TEXT")
 
     def was_sent(self, key: str) -> bool:
         with sqlite3.connect(self.db_path) as con:
             cur = con.execute("SELECT 1 FROM sent_signals WHERE key = ?", (key,))
             return cur.fetchone() is not None
 
-    def mark(self, key: str) -> None:
+    def mark(self, key: str, snapshot: dict | None = None) -> None:
+        snap = json.dumps(snapshot) if snapshot is not None else None
         with self._lock, sqlite3.connect(self.db_path) as con:
             con.execute(
-                "INSERT OR REPLACE INTO sent_signals (key, ts) VALUES (?, ?)",
-                (key, time.time()),
+                "INSERT OR REPLACE INTO sent_signals (key, ts, snapshot) VALUES (?, ?, ?)",
+                (key, time.time(), snap),
             )
+
+    def snapshot_of(self, key: str) -> dict | None:
+        with sqlite3.connect(self.db_path) as con:
+            row = con.execute("SELECT snapshot FROM sent_signals WHERE key = ?",
+                              (key,)).fetchone()
+        if not row or not row[0]:
+            return None
+        try:
+            return json.loads(row[0])
+        except (ValueError, TypeError):
+            return None
 
 
 def event_signal(result: dict) -> dict | None:
@@ -68,6 +121,7 @@ class SignalWatcher:
         sent_store: SentStore | None = None,
         user_store: UserStore | None = None,
         on_sent: Callable[[dict], None] | None = None,
+        updates: dict | None = None,
     ):
         self.notifier = notifier
         self.analyze_fn = analyze_fn
@@ -77,33 +131,62 @@ class SignalWatcher:
         self.sent = sent_store or SentStore()
         self.user_store = user_store
         self.on_sent = on_sent      # hook: called with the signal after a successful send
+        self.updates = updates or {}
+        self.updates_enabled = bool(self.updates.get("enabled", False))
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
 
-    def _dispatch(self, sig: dict) -> dict:
-        """Deliver a signal. With a user store: broadcast to every active user
-        whose preferences match (returns ok if at least one delivery succeeds).
-        Without one: fall back to the single configured chat (legacy behaviour)."""
+    def _broadcast(self, filter_sig: dict, send_one: Callable[[Any], dict]) -> dict:
+        """Deliver via `send_one(chat_id)`. With a user store: to every active
+        user whose preferences match `filter_sig`. Without one: the single
+        configured chat (legacy). `send_one(None)` targets the default chat."""
         if self.user_store is None:
-            return self.notifier.send_signal(sig)
+            return send_one(None)
 
-        users = self.user_store.active_users()
-        matched = [u for u in users if wants(u, sig)]
+        matched = [u for u in self.user_store.active_users() if wants(u, filter_sig)]
         if not matched:
-            # No registered recipients — fall back to a legacy single chat if set.
             if getattr(self.notifier, "chat_id", None):
-                return self.notifier.send_signal(sig)
+                return send_one(None)
             return {"ok": False, "error": "no matching registered users", "delivered": 0}
 
         delivered, last_error = 0, None
         for u in matched:
-            res = self.notifier.send_signal(sig, chat_id=u["chat_id"])
+            res = send_one(u["chat_id"])
             if res.get("ok"):
                 delivered += 1
             else:
                 last_error = res.get("error")
         return {"ok": delivered > 0, "delivered": delivered,
                 "recipients": len(matched), "error": last_error}
+
+    def _dispatch(self, sig: dict) -> dict:
+        def send_one(chat_id):
+            return (self.notifier.send_signal(sig) if chat_id is None
+                    else self.notifier.send_signal(sig, chat_id=chat_id))
+        return self._broadcast(sig, send_one)
+
+    def _dispatch_update(self, old: dict, new: dict, changes: list[str]) -> dict:
+        def send_one(chat_id):
+            return (self.notifier.send_update(old, new, changes) if chat_id is None
+                    else self.notifier.send_update(old, new, changes, chat_id=chat_id))
+        return self._broadcast(new, send_one)
+
+    def _maybe_update(self, sym: str, key: str, sig: dict) -> dict:
+        """For an already-sent signal, send an update if it changed significantly."""
+        if not self.updates_enabled:
+            return {"status": "duplicate", "event": sig["event"]}
+        prev = self.sent.snapshot_of(key)
+        if prev is None:
+            return {"status": "duplicate", "event": sig["event"]}
+        changed, changes = significant_change(prev, sig, self.updates)
+        if not changed:
+            return {"status": "duplicate", "event": sig["event"]}
+        res = self._dispatch_update(prev, sig, changes)
+        if res.get("ok"):
+            self.sent.mark(key, snapshot=sig)   # refresh the baseline
+            return {"status": "updated", "event": sig["event"], "changes": changes,
+                    "delivered": res.get("delivered")}
+        return {"status": "update_failed", "error": res.get("error")}
 
     def run_once(self) -> list[dict[str, Any]]:
         """Analyze every watched symbol; send + record any new breakout/breakdown.
@@ -123,12 +206,15 @@ class SignalWatcher:
             sig = event_signal(result)
             key = sig["dedupe_key"]
             if self.sent.was_sent(key):
-                summary.append({"symbol": sym, "status": "duplicate", "event": sig["event"]})
+                # spec #5: the same breakout candle is not re-sent, but if the
+                # signal changed materially we send a concise UPDATE instead.
+                status = self._maybe_update(sym, key, sig)
+                summary.append({"symbol": sym, **status})
                 continue
 
             send = self._dispatch(sig)
             if send.get("ok"):
-                self.sent.mark(key)
+                self.sent.mark(key, snapshot=sig)
                 if self.on_sent is not None:
                     try:
                         self.on_sent(sig)

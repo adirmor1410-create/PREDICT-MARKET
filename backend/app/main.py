@@ -590,6 +590,7 @@ def _start_signal_watcher():
             sent_store=SentStore(os.environ.get("SIGNALS_DB") or "signals.sqlite"),
             user_store=_users,
             on_sent=_on_signal_sent,
+            updates=cfg.get("updates", {}),
         )
         _watcher.start()
 
