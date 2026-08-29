@@ -1,0 +1,17 @@
+export const COLORS = {
+  void: '#0A0C10',
+  surface: '#12151C',
+  raised: '#1B1F29',
+  border: '#232830',
+  textPrimary: '#E7E9ED',
+  textMuted: '#7B8394',
+  textFaint: '#454C58',
+  amber: '#FF9F0A',
+  cyan: '#45D9E0',
+  buy: '#2ECC8F',
+  buySoft: 'rgba(46,204,143,0.12)',
+  sell: '#FF5470',
+  sellSoft: 'rgba(255,84,112,0.12)',
+  hold: '#8B92A3',
+  holdSoft: 'rgba(139,146,163,0.12)',
+};
